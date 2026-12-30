@@ -1,0 +1,10 @@
+build/
+dist/
+*.o
+*.a
+*.so
+*.asi
+*.zip
+.DS_Store
+.vscode/
+.idea/

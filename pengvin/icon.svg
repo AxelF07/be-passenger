@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171B26"/>
+      <stop offset="100%" stop-color="#0E111A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="20" y1="24" x2="108" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5E9C"/>
+      <stop offset="100%" stop-color="#3CC8FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="20" stroke="url(#accent)" stroke-opacity="0.45" stroke-width="2.5"/>
+  <!-- Car silhouette -->
+  <path d="M24 78 L31 54 C33 48 38 44 45 44 L83 44 C90 44 95 48 97 54 L104 78 L104 92 C104 95 101 98 98 98 L92 98 C89 98 86 95 86 92 L86 88 L42 88 L42 92 C42 95 39 98 36 98 L30 98 C27 98 24 95 24 92 Z"
+        fill="#1F2636" stroke="url(#accent)" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Windshield -->
+  <path d="M38 64 L42 52 C43 50 45 49 47 49 L81 49 C83 49 85 50 86 52 L90 64 Z"
+        fill="#121722" stroke="#3CC8FF" stroke-opacity="0.6" stroke-width="2"/>
+  <!-- Passenger icon highlighted on right side -->
+  <circle cx="75" cy="57" r="4.5" fill="#FF5E9C"/>
+  <path d="M67 66 C67 62 71 61 75 61 C79 61 83 62 83 66" stroke="#FF5E9C" stroke-width="3" stroke-linecap="round"/>
+  <!-- Headlights -->
+  <rect x="30" y="72" width="14" height="6" rx="3" fill="#3CC8FF"/>
+  <rect x="84" y="72" width="14" height="6" rx="3" fill="#FF5E9C"/>
+  <!-- Plus badge -->
+  <circle cx="96" cy="30" r="14" fill="#171B26" stroke="#3CC8FF" stroke-width="2.5"/>
+  <path d="M96 23 V37 M89 30 H103" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>
