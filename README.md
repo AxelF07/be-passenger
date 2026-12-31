@@ -46,7 +46,7 @@ Built from a single shared C++20 core for two targets:
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.7-pengvin-linux-x86_64.zip` from the [latest GitHub Release](https://github.com/AxelF07/be-passenger/releases/latest).
+1. Download `be-passenger-1.0.8-pengvin-linux-x86_64.zip` from the [latest GitHub Release](https://github.com/AxelF07/be-passenger/releases/latest).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -59,7 +59,7 @@ Built from a single shared C++20 core for two targets:
 
 ### 2. ViceHook / VISE (Windows — VODKA, LARP, VIctory)
 
-1. Download `be-passenger-1.0.7-vicehook-windows.zip` from the [latest GitHub Release](https://github.com/AxelF07/be-passenger/releases/latest).
+1. Download `be-passenger-1.0.8-vicehook-windows.zip` from the [latest GitHub Release](https://github.com/AxelF07/be-passenger/releases/latest).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll` (e.g. `%LOCALAPPDATA%\vodka\mods` or `%LOCALAPPDATA%\larp\mods`).
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).

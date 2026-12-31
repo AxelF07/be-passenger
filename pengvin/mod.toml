@@ -1,5 +1,5 @@
 name = "Be Passenger"
-version = "1.0.7"
+version = "1.0.8"
 author = "AxelF"
 description = "Enter any nearby vehicle as a passenger (nearest free seat). Press G on keyboard or D-Pad Left on controller (rebindable in Pause -> Settings -> PengVIn -> Mods)."
 abi = "1.0"

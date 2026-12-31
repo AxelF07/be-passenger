@@ -3,7 +3,7 @@ MINGW_CXX ?= x86_64-w64-mingw32-g++
 MINGW_DLLTOOL ?= x86_64-w64-mingw32-dlltool
 
 COMMON_FLAGS = -std=c++20 -O2 -Wall -Wextra -Wpedantic -I.
-VERSION ?= 1.0.7
+VERSION ?= 1.0.8
 PENGVIN_DIR = dist/pengvin/be-passenger
 VICEHOOK_DIR = dist/vicehook
 RELEASE_DIR = dist/release
@@ -15,9 +15,10 @@ all: pengvin vicehook test
 
 pengvin: $(PENGVIN_DIR)/libbe_passenger.so $(PENGVIN_DIR)/mod.toml $(PENGVIN_DIR)/icon.svg $(PENGVIN_DIR)/README.md $(PENGVIN_DIR)/LICENSE
 
-$(PENGVIN_DIR)/libbe_passenger.so: core/passenger_core.cpp pengvin/pengvin_main.cpp core/*.hpp pengvin/include/pengvin_mod.h
+$(PENGVIN_DIR)/libbe_passenger.so: core/passenger_core.cpp pengvin/pengvin_main.cpp core/*.hpp pengvin/include/pengvin_mod.h pengvin/exports.map
 	@mkdir -p $(PENGVIN_DIR)
-	$(CXX) $(COMMON_FLAGS) -shared -fPIC -fvisibility=hidden \
+	$(CXX) $(COMMON_FLAGS) -shared -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
+		-Wl,--version-script=pengvin/exports.map \
 		-Ipengvin/include \
 		core/passenger_core.cpp pengvin/pengvin_main.cpp \
 		-o $@
