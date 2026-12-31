@@ -371,7 +371,7 @@ void ScriptMain() {
     std::snprintf(
         bootMsg,
         sizeof(bootMsg),
-        "Be Passenger v1.0.7 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
+        "Be Passenger v1.0.9 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
         static_cast<unsigned>(cfg.keyboardVk),
         static_cast<unsigned>(cfg.gamepadMode),
         static_cast<unsigned>(cfg.holdDurationMs),
@@ -403,8 +403,8 @@ void ScriptMain() {
 
         InputState input{};
         input.uiOrMenuBlocked = uiBlocked;
-        input.keyboardTriggerPressed =
-            uiBlocked ? false : g_pendingKeyTrigger.exchange(false, std::memory_order_acq_rel);
+        const bool queuedKey = g_pendingKeyTrigger.exchange(false, std::memory_order_acq_rel);
+        input.keyboardTriggerPressed = !uiBlocked && queuedKey;
 
         if (g_getPadState) {
             VhPad pad{};

@@ -38,6 +38,9 @@ public:
     bool playerRagdoll = false;
     bool playerUsingPhone = false;
     bool gameplayCamRendering = true;
+    bool cutsceneActive = false;
+    bool failTaskEnterVehicle = false;
+    bool failSetPedIntoVehicle = false;
     Ped driverNpc{0xD001, 0xD002};
     bool hasDriverNpc = false;
 
@@ -49,6 +52,7 @@ public:
 
     // Recorded native actions for assertions.
     int clearTasksCount = 0;
+    std::vector<Ped> clearTasksPeds;
     int taskEnterCount = 0;
     int lastEnterTimeout = 0;
     Vehicle lastEnteredVehicle{};
@@ -61,9 +65,11 @@ public:
     int calmLeaveVehFalse = 0;
     int calmLeaveVehTrue = 0;
     int calmKeepTaskTrue = 0;
+    int calmKeepTaskFalse = 0;
     uint32_t playerRelGroup = 0x11223344u;
     uint32_t driverRelGroup = 0x55667788u;
     int setRelGroupCalls = 0;
+    int setRelBetweenGroupsCalls = 0;
     int wantedLevel = 0;
     bool playerShooting = false;
     bool playerFreeAiming = false;
@@ -230,8 +236,11 @@ public:
 
             case natives::IS_SCREEN_FADED_OUT:
             case natives::GET_IS_LOADING_SCREEN_ACTIVE:
-            case natives::IS_CUTSCENE_ACTIVE:
                 setBool(false);
+                return true;
+
+            case natives::IS_CUTSCENE_ACTIVE:
+                setBool(cutsceneActive);
                 return true;
 
             case natives::SET_PED_CONFIG_FLAG:
@@ -260,6 +269,7 @@ public:
             case natives::SET_PED_KEEP_TASK:
                 assert(argCount == 3);
                 if (args[2] != 0) calmKeepTaskTrue++;
+                else calmKeepTaskFalse++;
                 return true;
 
             case natives::GET_PED_RELATIONSHIP_GROUP_HASH:
@@ -282,6 +292,7 @@ public:
 
             case natives::SET_RELATIONSHIP_BETWEEN_GROUPS:
                 assert(argCount == 3);
+                setRelBetweenGroupsCalls++;
                 return true;
 
             case natives::GET_PLAYER_INDEX:
@@ -336,6 +347,7 @@ public:
 
             case natives::SET_PED_INTO_VEHICLE: {
                 assert(argCount == 5);
+                if (failSetPedIntoVehicle) return false;
                 warpCount++;
                 lastEnteredVehicle = UnpackEntity(&args[2]);
                 lastEnteredSeat = static_cast<int>(static_cast<int64_t>(args[4]));
@@ -466,10 +478,12 @@ public:
             case natives::CLEAR_PED_TASKS:
                 assert(argCount == 4);
                 clearTasksCount++;
+                clearTasksPeds.push_back(UnpackEntity(args));
                 return true;
 
             case natives::TASK_ENTER_VEHICLE:
                 assert(argCount == 8);
+                if (failTaskEnterVehicle) return false;
                 taskEnterCount++;
                 lastEnteredVehicle = UnpackEntity(&args[2]);
                 lastEnterTimeout = static_cast<int>(static_cast<int64_t>(args[4]));
@@ -659,16 +673,22 @@ void TestDPadLeftAndAutoShuffleCleanup() {
     assert(backend.lastEnteredSeat == 0);
     assert(std::fabs(backend.lastEnterSpeed - 2.0f) < 0.01f);
 
-    // Simulate sitting inside, then exiting -> shuffle flag must reset to false.
+    // Simulate sitting inside, then exiting -> shuffle flag 51 and interrupt flag 44 must reset to false.
     backend.playerInVehicle = true;
     mod.Tick(0.016, true, InputState{});
     backend.playerInVehicle = false;
     backend.playerGettingIntoVehicle = false;
     mod.Tick(0.016, true, InputState{});
 
-    assert(!backend.configFlagCalls.empty());
-    assert(backend.configFlagCalls.back().first == natives::kPedConfigFlagPreventAutoShuffle);
-    assert(backend.configFlagCalls.back().second == false);
+    auto lastFlagVal = [&](int flagId) -> int {
+        int val = -1;
+        for (const auto& kv : backend.configFlagCalls) {
+            if (kv.first == flagId) val = kv.second ? 1 : 0;
+        }
+        return val;
+    };
+    assert(lastFlagVal(natives::kPedConfigFlagPreventAutoShuffle) == 0);
+    assert(lastFlagVal(natives::kPedConfigFlagAllowInterruptEntry) == 0);
 
     std::printf("[PASS] TestDPadLeftAndAutoShuffleCleanup\n");
 }
@@ -826,38 +846,318 @@ void TestLockedFrontPassengerDoorNativePrompt() {
     std::printf("[PASS] TestLockedFrontPassengerDoorNativePrompt\n");
 }
 
-// ---- PengVIn .so ABI Smoke Test -------------------------------------------
+void TestNoGlobalRelationshipWritesAndKeepTaskRestored() {
+    MockGta6Backend backend;
+    backend.hasDriverNpc = true;
+    MockVehicle car{};
+    car.handle = Vehicle{0x6101, 0x6102};
+    car.pos = Vec3{2.0f, 0.0f, 0.0f};
+    car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+    car.occupiedSeats = {-1};
+    backend.vehicles.push_back(car);
 
-static int g_mockConfigRegs = 0;
-static int g_mockActionRegs = 0;
-static int g_mockLogs = 0;
+    PassengerMod mod(backend);
+    InputState kb{};
+    kb.keyboardTriggerPressed = true;
 
-void MockLog(uintptr_t, pengvin_log_level_t, pengvin_utf8_t) { g_mockLogs++; }
+    // 1) Board -> cancel: zero global relationship writes, SetPedKeepTask(false) restored.
+    assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+    assert(backend.setRelBetweenGroupsCalls == 0);
+    assert(backend.calmKeepTaskTrue == 1);
+    assert(backend.driverRelGroup == backend.playerRelGroup);
+
+    InputState cancelMove{};
+    cancelMove.moveCancelRequested = true;
+    mod.Tick(0.30, true, cancelMove);
+    assert(backend.calmKeepTaskFalse == 1);
+    assert(backend.driverRelGroup == 0x55667788u);
+    assert(backend.setRelBetweenGroupsCalls == 0);
+
+    // 2) Board -> seated -> threat wake: SetPedKeepTask(false) and relationship restored.
+    mod.Tick(0.50, true, InputState{});
+    assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+    assert(backend.calmKeepTaskTrue == 2);
+    backend.playerInVehicle = true;
+    mod.Tick(0.016, true, InputState{});
+    backend.bulletNearby = true;
+    mod.Tick(0.016, true, InputState{});
+    assert(backend.calmKeepTaskFalse == 2);
+    assert(backend.driverRelGroup == 0x55667788u);
+    assert(backend.setRelBetweenGroupsCalls == 0);
+    backend.bulletNearby = false;
+    backend.playerInVehicle = false;
+    mod.Tick(0.016, true, InputState{});
+
+    // 3) Board -> seated -> exit: SetPedKeepTask(false) restored cleanly on exit.
+    mod.Tick(0.35, true, InputState{});
+    mod.Tick(0.35, true, InputState{});
+    assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+    assert(backend.calmKeepTaskTrue == 3);
+    backend.playerInVehicle = true;
+    mod.Tick(0.016, true, InputState{});
+    backend.playerInVehicle = false;
+    mod.Tick(0.016, true, InputState{});
+    assert(backend.calmKeepTaskFalse == 3);
+    assert(backend.driverRelGroup == 0x55667788u);
+    assert(backend.setRelBetweenGroupsCalls == 0);
+
+    std::printf("[PASS] TestNoGlobalRelationshipWritesAndKeepTaskRestored\n");
+}
+
+void TestLiveDisableAndConfigToggleCleanup() {
+    auto lastFlagVal = [](const MockGta6Backend& b, int flagId) -> int {
+        int val = -1;
+        for (const auto& kv : b.configFlagCalls) {
+            if (kv.first == flagId) val = kv.second ? 1 : 0;
+        }
+        return val;
+    };
+
+    // 1) Toggling preventAutoShuffle=false and npcCalmMode=Off mid-ride cleans up immediately.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6201, 0x6202};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        backend.playerInVehicle = true;
+        mod.Tick(0.016, true, InputState{});
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 0);
+        assert(backend.driverRelGroup == backend.playerRelGroup);
+
+        PassengerConfig cfg = mod.Config();
+        cfg.preventAutoShuffle = false;
+        mod.SetConfig(cfg);
+        mod.Tick(0.016, true, InputState{});
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+
+        cfg.npcCalmMode = NpcCalmMode::Off;
+        mod.SetConfig(cfg);
+        mod.Tick(0.016, true, InputState{});
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    // 2) Disabling mod mid-ride immediately clears flag 51/44 and releases calmed NPCs.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6301, 0x6302};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 1);
+        assert(backend.driverRelGroup == backend.playerRelGroup);
+
+        PassengerConfig cfg = mod.Config();
+        cfg.enabled = false;
+        mod.SetConfig(cfg);
+        mod.Tick(0.016, true, InputState{});
+
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 0);
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    std::printf("[PASS] TestLiveDisableAndConfigToggleCleanup\n");
+}
+
+void TestStaleSessionPlayerChangeAndFailedTaskEnterRollback() {
+    auto lastFlagVal = [](const MockGta6Backend& b, int flagId) -> int {
+        int val = -1;
+        for (const auto& kv : b.configFlagCalls) {
+            if (kv.first == flagId) val = kv.second ? 1 : 0;
+        }
+        return val;
+    };
+
+    // 1) Failed TASK_ENTER_VEHICLE rolls back flags & NPCs, emits no toast, and does not ClearPedTasks later.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        backend.failTaskEnterVehicle = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6401, 0x6402};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::PlayerUnavailable);
+        assert(backend.toasts.empty());
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 0);
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+
+        InputState move{};
+        move.moveCancelRequested = true;
+        assert(mod.Tick(0.50, true, move) == EntryResult::NoAction);
+        assert(backend.clearTasksCount == 0);
+    }
+
+    // 2) Failed SET_PED_INTO_VEHICLE (InstantWarp) rolls back cleanly.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        backend.failSetPedIntoVehicle = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6411, 0x6412};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        PassengerConfig cfg{};
+        cfg.enterSpeedMode = EnterSpeedMode::InstantWarp;
+        mod.SetConfig(cfg);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::PlayerUnavailable);
+        assert(backend.toasts.empty());
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    // 3) Player handle changes (or readiness drops) mid-boarding -> must NOT ClearPedTasks on the new ped!
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6421, 0x6422};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+
+        // Character switch / reload: playerPed changes and old car disappears.
+        backend.playerPed = Ped{0x9999, 0xAAAA};
+        backend.vehicles.clear();
+        mod.Tick(0.016, true, InputState{});
+        assert(backend.clearTasksCount == 0);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    // 4) Cutscene / non-gameplay camera starts mid-boarding -> abandon without ClearPedTasks.
+    {
+        MockGta6Backend backend;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6431, 0x6432};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+
+        backend.gameplayCamRendering = false;
+        backend.vehicles.clear();
+        mod.Tick(0.016, true, InputState{});
+        assert(backend.clearTasksCount == 0);
+    }
+
+    std::printf("[PASS] TestStaleSessionPlayerChangeAndFailedTaskEnterRollback\n");
+}
+
+// ---- PengVIn .so ABI Smoke & Integration Tests ----------------------------
+
+struct MockPengVInHostHarness {
+    MockGta6Backend game;
+    int configRegs = 0;
+    int actionRegs = 0;
+    int logs = 0;
+    pengvin_action_fn actionCallback = nullptr;
+    uintptr_t actionUser = 0;
+    pengvin_config_bool_fn controllerHoldCb = nullptr;
+    uintptr_t controllerHoldUser = 0;
+    pengvin_pad_chord_t boundPad{PENGVIN_PAD_DPAD_LEFT};
+    pengvin_key_chord_t boundKey{PENGVIN_VK_G, 0};
+    pengvin_pad_t livePads[8]{};
+    bool padSlotConnected[8]{};
+    std::vector<std::pair<uint8_t, bool>> injectedKeys;
+};
+
+static MockPengVInHostHarness* g_harness = nullptr;
+
+void MockLog(uintptr_t, pengvin_log_level_t, pengvin_utf8_t) {
+    if (g_harness) g_harness->logs++;
+}
 void MockToast(uintptr_t, pengvin_utf8_t, uint32_t) {}
 pengvin_action_id_t MockRegAction(uintptr_t, const pengvin_action_desc_t* d) {
     assert(d && d->size == sizeof(pengvin_action_desc_t));
     assert(d->default_key.vk == PENGVIN_VK_G);
     assert(d->default_pad.buttons == PENGVIN_PAD_DPAD_LEFT);
     assert(d->callback != nullptr);
-    return static_cast<pengvin_action_id_t>(++g_mockActionRegs);
+    g_harness->actionCallback = d->callback;
+    g_harness->actionUser = d->user;
+    return static_cast<pengvin_action_id_t>(++g_harness->actionRegs);
 }
-pengvin_config_id_t MockRegBool(uintptr_t, pengvin_utf8_t, pengvin_utf8_t, pengvin_utf8_t, bool, pengvin_config_bool_fn, uintptr_t) {
-    return static_cast<pengvin_config_id_t>(++g_mockConfigRegs);
+bool MockGetBinding(uintptr_t, pengvin_action_id_t, pengvin_key_chord_t* outKey, pengvin_pad_chord_t* outPad) {
+    if (outKey) *outKey = g_harness->boundKey;
+    if (outPad) *outPad = g_harness->boundPad;
+    return true;
+}
+pengvin_config_id_t MockRegBool(
+    uintptr_t, pengvin_utf8_t key, pengvin_utf8_t, pengvin_utf8_t, bool, pengvin_config_bool_fn cb, uintptr_t user) {
+    if (key.data && key.len == 15 && std::memcmp(key.data, "controller_hold", 15) == 0) {
+        g_harness->controllerHoldCb = cb;
+        g_harness->controllerHoldUser = user;
+    }
+    return static_cast<pengvin_config_id_t>(++g_harness->configRegs);
 }
 pengvin_config_id_t MockRegInt(uintptr_t, pengvin_utf8_t, pengvin_utf8_t, pengvin_utf8_t, int64_t, int64_t, int64_t, int64_t, pengvin_config_int_fn, uintptr_t) {
-    return static_cast<pengvin_config_id_t>(++g_mockConfigRegs);
+    return static_cast<pengvin_config_id_t>(++g_harness->configRegs);
 }
 pengvin_config_id_t MockRegFloat(uintptr_t, pengvin_utf8_t, pengvin_utf8_t, pengvin_utf8_t, double, double, double, double, pengvin_config_float_fn, uintptr_t) {
-    return static_cast<pengvin_config_id_t>(++g_mockConfigRegs);
+    return static_cast<pengvin_config_id_t>(++g_harness->configRegs);
 }
 pengvin_config_id_t MockRegChoice(uintptr_t, pengvin_utf8_t, pengvin_utf8_t, pengvin_utf8_t, const pengvin_utf8_t*, size_t, uint32_t, pengvin_config_choice_fn, uintptr_t) {
-    return static_cast<pengvin_config_id_t>(++g_mockConfigRegs);
+    return static_cast<pengvin_config_id_t>(++g_harness->configRegs);
 }
-bool MockNativeExists(uint64_t) { return false; }
-bool MockNativeInvoke(uint64_t, const uint64_t*, size_t, uint64_t*, size_t) { return false; }
+bool MockNativeExists(uint64_t hash) {
+    return g_harness ? g_harness->game.NativeExists(hash) : false;
+}
+bool MockNativeInvoke(uint64_t hash, const uint64_t* args, size_t argCount, uint64_t* res, size_t resCap) {
+    return g_harness ? g_harness->game.InvokeNative(hash, args, argCount, res, resCap) : false;
+}
 bool MockOnScriptThread() { return true; }
-bool MockPadState(uint32_t, pengvin_pad_t* out) {
-    std::memset(out, 0, sizeof(*out));
+bool MockMemRead(uintptr_t addr, uint8_t* out, size_t len) {
+    return g_harness ? g_harness->game.ReadMemory(addr, out, len) : false;
+}
+bool MockPadState(uint32_t slot, pengvin_pad_t* out) {
+    if (!g_harness || slot >= 8u || !g_harness->padSlotConnected[slot]) return false;
+    *out = g_harness->livePads[slot];
+    return true;
+}
+bool MockInjectKey(uintptr_t, uint8_t vk, bool down) {
+    if (g_harness) g_harness->injectedKeys.emplace_back(vk, down);
     return true;
 }
 
@@ -871,12 +1171,23 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     auto entry = reinterpret_cast<pengvin_mod_entry_fn>(dlsym(handle, PENGVIN_MOD_ENTRY_SYMBOL));
     assert(entry != nullptr);
 
+    MockPengVInHostHarness harness;
+    g_harness = &harness;
+
+    MockVehicle car{};
+    car.handle = Vehicle{0xA101, 0xA102};
+    car.pos = Vec3{2.0f, 0.0f, 0.0f};
+    car.localPlayerOffset = Vec3{1.1f, 0.4f, 0.0f};
+    car.lockStatus = 1;
+    harness.game.vehicles.push_back(car);
+
     pengvin_host_api_t host{};
     host.abi_version = PENGVIN_MOD_ABI_VERSION;
     host.size = static_cast<uint32_t>(sizeof(pengvin_host_api_t));
     host.log = MockLog;
     host.toast = MockToast;
     host.actions.register_action = MockRegAction;
+    host.actions_ext.get_binding = MockGetBinding;
     host.config.register_bool = MockRegBool;
     host.config.register_int = MockRegInt;
     host.config.register_float = MockRegFloat;
@@ -884,7 +1195,9 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     host.natives.exists = MockNativeExists;
     host.natives.invoke = MockNativeInvoke;
     host.natives.on_script_thread = MockOnScriptThread;
+    host.memory.read = MockMemRead;
     host.input.pad_state = MockPadState;
+    host.input_ext.inject_key = MockInjectKey;
 
     pengvin_mod_callbacks_t cbs{};
     cbs.size = static_cast<uint32_t>(sizeof(pengvin_mod_callbacks_t));
@@ -894,14 +1207,103 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     assert(cbs.tick != nullptr);
     assert(cbs.on_gamepad != nullptr);
     assert(cbs.shutdown != nullptr);
-    assert(g_mockConfigRegs == 8);
-    assert(g_mockActionRegs == 1);
-    assert(g_mockLogs >= 1);
+    assert(harness.configRegs == 8);
+    assert(harness.actionRegs == 1);
+    assert(harness.logs >= 1);
+    assert(harness.actionCallback != nullptr);
+    assert(harness.controllerHoldCb != nullptr);
 
-    pengvin_pad_t pad{};
-    assert(cbs.on_gamepad(cbs.user, 0, true, &pad) == 0u);
+    // 1) Post-menu suppression must drain queued action triggers instead of firing belatedly.
     cbs.tick(cbs.user, 1, 0.016, true);
+    cbs.tick(cbs.user, 2, 0.25, true);  // triggers 0.40s postMenuSuppressSeconds
+    harness.actionCallback(harness.actionUser, 1);  // pressed during suppression window!
+    for (int i = 0; i < 40; ++i) {
+        cbs.tick(cbs.user, static_cast<uint32_t>(3 + i), 0.02, true);
+    }
+    assert(harness.game.taskEnterCount == 0);
+
+    // 2) Controller hold mode respects rebound chords and ignores old D-Pad Left / unbound state.
+    harness.controllerHoldCb(harness.controllerHoldUser, 2, true);
+    harness.boundPad.buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
+    harness.padSlotConnected[0] = true;
+    harness.livePads[0].buttons = PENGVIN_PAD_DPAD_LEFT;
+    cbs.on_gamepad(cbs.user, 0, true, &harness.livePads[0]);
+    for (int i = 0; i < 25; ++i) {
+        cbs.tick(cbs.user, static_cast<uint32_t>(50 + i), 0.02, true);
+    }
+    assert(harness.game.taskEnterCount == 0);  // old D-Pad Left must NOT fire!
+
+    // Hold new rebound chord LB + X: immediate action callback suppressed, fires after 0.3s hold.
+    harness.livePads[0].buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
+    harness.actionCallback(harness.actionUser, 1);
+    cbs.tick(cbs.user, 80, 0.02, true);
+    assert(harness.game.taskEnterCount == 0);
+    for (int i = 0; i < 20; ++i) {
+        cbs.tick(cbs.user, static_cast<uint32_t>(81 + i), 0.02, true);
+    }
+    assert(harness.game.taskEnterCount == 1);
+
+    // Release and wait for session/cooldown cleanup, then unbind controller -> holding D-Pad Left does nothing.
+    harness.livePads[0].buttons = 0u;
+    harness.game.playerInVehicle = true;
+    cbs.tick(cbs.user, 105, 0.02, true);
+    harness.game.playerInVehicle = false;
+    cbs.tick(cbs.user, 106, 0.02, true);
+    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(107 + i), 0.02, true);
+
+    harness.boundPad.buttons = 0u;  // unbound
+    harness.livePads[0].buttons = PENGVIN_PAD_DPAD_LEFT;
+    for (int i = 0; i < 25; ++i) {
+        cbs.tick(cbs.user, static_cast<uint32_t>(150 + i), 0.02, true);
+    }
+    assert(harness.game.taskEnterCount == 1);  // still 1, unbound pad did NOT trigger!
+    harness.livePads[0].buttons = 0u;
+
+    // 3) Multi-slot active pad targeting + keyboard fallback after controller disconnects + shutdown VK_E release.
+    harness.controllerHoldCb(harness.controllerHoldUser, 2, false);
+    harness.boundPad.buttons = PENGVIN_PAD_DPAD_LEFT;
+    harness.game.vehicles[0].lockStatus = 7;  // locked parked car at front passenger door
+
+    // Connect slot 0 and slot 1; make slot 1 the active pad and trigger from pad.
+    harness.padSlotConnected[0] = true;
+    harness.padSlotConnected[1] = true;
+    pengvin_pad_t pad0{};
+    pengvin_pad_t pad1{};
+    pad1.buttons = PENGVIN_PAD_DPAD_LEFT;
+    harness.livePads[0] = pad0;
+    harness.livePads[1] = pad1;
+    cbs.on_gamepad(cbs.user, 0, true, &pad0);
+    cbs.on_gamepad(cbs.user, 1, true, &pad1);
+    harness.actionCallback(harness.actionUser, 1);
+    cbs.tick(cbs.user, 200, 0.02, true);
+
+    // Next gamepad callbacks: ONLY slot 1 gets PENGVIN_PAD_Y, NOT slot 0!
+    pad0.buttons = 0u;
+    pad1.buttons = 0u;
+    cbs.on_gamepad(cbs.user, 0, true, &pad0);
+    cbs.on_gamepad(cbs.user, 1, true, &pad1);
+    assert((pad0.buttons & PENGVIN_PAD_Y) == 0u);
+    assert((pad1.buttons & PENGVIN_PAD_Y) != 0u);
+    assert(harness.injectedKeys.empty());
+
+    // Now disconnect BOTH controllers and trigger via keyboard -> must fall back to inject_key(VK_E, true)!
+    harness.padSlotConnected[0] = false;
+    harness.padSlotConnected[1] = false;
+    cbs.on_gamepad(cbs.user, 0, false, nullptr);
+    cbs.on_gamepad(cbs.user, 1, false, nullptr);
+    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(210 + i), 0.02, true);
+
+    harness.actionCallback(harness.actionUser, 1);
+    cbs.tick(cbs.user, 250, 0.02, true);
+    assert(harness.injectedKeys.size() == 1);
+    assert(harness.injectedKeys[0].first == PENGVIN_VK_E && harness.injectedKeys[0].second == true);
+
+    // Shutdown while VK_E pulse is still active -> must cleanly release VK_E (down = false)!
     cbs.shutdown(cbs.user);
+    assert(harness.injectedKeys.size() == 2);
+    assert(harness.injectedKeys[1].first == PENGVIN_VK_E && harness.injectedKeys[1].second == false);
+
+    g_harness = nullptr;
     dlclose(handle);
 
     std::printf("[PASS] TestPengVInSharedLibraryAbi (%s)\n", soPath);
@@ -918,6 +1320,9 @@ int main(int argc, char** argv) {
     TestSpeedGuards();
     TestCancelBoardingCalmNpcsAndUiPhoneBlock();
     TestLockedFrontPassengerDoorNativePrompt();
+    TestNoGlobalRelationshipWritesAndKeepTaskRestored();
+    TestLiveDisableAndConfigToggleCleanup();
+    TestStaleSessionPlayerChangeAndFailedTaskEnterRollback();
 
     if (argc >= 2) {
         TestPengVInSharedLibraryAbi(argv[1]);

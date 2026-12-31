@@ -27,7 +27,10 @@ constexpr double kResumeSuppressSeconds = 0.40;
 constexpr int64_t kNativeEnterPulseMs = 90;
 
 struct NativeEnterPulseState {
-    std::atomic<bool> padConnected{false};
+    std::atomic<uint32_t> connectedSlotsMask{0u};
+    std::atomic<int32_t> activePadSlot{-1};
+    std::atomic<int32_t> pulseTargetSlot{-1};
+    std::atomic<bool> lastTriggerFromPad{false};
     std::atomic<int64_t> pulsePadYUntilMs{0};
     std::atomic<int64_t> pulseKeyEUntilMs{0};
     std::atomic<bool> keyECurrentlyHeld{false};
@@ -89,18 +92,57 @@ public:
     bool RequestNativeEnterPulse() override {
         if (!m_host) return false;
         const int64_t until = SteadyNowMs() + kNativeEnterPulseMs;
-        if (m_pulse.padConnected.load(std::memory_order_acquire)) {
+
+        // Resolve a currently live pad slot (checking both OnGamepad disconnect tracking and pad_state).
+        int32_t liveSlot = -1;
+        const uint32_t mask = m_pulse.connectedSlotsMask.load(std::memory_order_acquire);
+        const int32_t preferred = m_pulse.activePadSlot.load(std::memory_order_acquire);
+        auto isSlotLive = [&](uint32_t slot) -> bool {
+            if (slot >= kMaxPadSlots) return false;
+            if ((mask & (1u << slot)) == 0u) return false;
+            if (m_host->input.pad_state) {
+                pengvin_pad_t tmp{};
+                return m_host->input.pad_state(slot, &tmp);
+            }
+            return true;
+        };
+        if (preferred >= 0 && isSlotLive(static_cast<uint32_t>(preferred))) {
+            liveSlot = preferred;
+        } else {
+            for (uint32_t s = 0u; s < kMaxPadSlots; ++s) {
+                if (isSlotLive(s)) {
+                    liveSlot = static_cast<int32_t>(s);
+                    break;
+                }
+            }
+        }
+
+        const bool hasKeyInject =
+            (m_host->size >= offsetof(pengvin_host_api_t, input_ext) + sizeof(pengvin_input_ext_api_t)) &&
+            (m_host->input_ext.inject_key != nullptr);
+        const bool fromPad = m_pulse.lastTriggerFromPad.load(std::memory_order_acquire);
+
+        // Prefer pulsing the single active controller slot when triggered from a live controller
+        // (or when keyboard injection is unavailable on an older host).
+        if (liveSlot >= 0 && (fromPad || !hasKeyInject)) {
+            m_pulse.pulseTargetSlot.store(liveSlot, std::memory_order_release);
             m_pulse.pulsePadYUntilMs.store(until, std::memory_order_release);
             return true;
         }
+
         // Keyboard fallback via ABI v1.2 input_ext.inject_key (RICO Enter Vehicle = E).
-        if (m_host->size >= offsetof(pengvin_host_api_t, natives_ext) &&
-            m_host->input_ext.inject_key) {
+        if (hasKeyInject) {
             if (m_host->input_ext.inject_key(m_host->input_ext.ctx, PENGVIN_VK_E, true)) {
                 m_pulse.keyECurrentlyHeld.store(true, std::memory_order_release);
                 m_pulse.pulseKeyEUntilMs.store(until, std::memory_order_release);
                 return true;
             }
+        }
+
+        if (liveSlot >= 0) {
+            m_pulse.pulseTargetSlot.store(liveSlot, std::memory_order_release);
+            m_pulse.pulsePadYUntilMs.store(until, std::memory_order_release);
+            return true;
         }
         return false;
     }
@@ -131,6 +173,7 @@ struct PengVInModState {
     std::atomic<bool> configDirty{false};
     std::atomic<bool> pendingActionTrigger{false};
     std::atomic<bool> requireControllerHold{false};
+    pengvin_action_id_t enterActionId = 0;
 
     bool hasLastTickClock = false;
     std::chrono::steady_clock::time_point lastTickClock{};
@@ -139,8 +182,50 @@ struct PengVInModState {
     explicit PengVInModState(const pengvin_host_api_t* h)
         : host(h), backend(h, pulse), mod(backend) {
         // Default: keyboard (G) + controller (DPadLeft) managed natively by PengVIn Hotkeys.
-        // If user enables "Require short hold on controller", core handles the D-Pad Left hold timer.
+        // If user enables "Require short hold on controller", core handles the controller hold timer.
         config.gamepadMode = GamepadMode::Disabled;
+        const bool verified1021 = (!h || h->title_timestamp == 0u || h->title_timestamp == kBuild1021Timestamp);
+        mod.SetBuild1021Verified(verified1021);
+        if (!verified1021) {
+            backend.Log(
+                LogLevel::Warn,
+                "Be Passenger: unverified title build timestamp; disabling build-specific flags and pause RVAs");
+        }
+    }
+
+    void ReleaseNativeEnterPulses() {
+        pulse.pulsePadYUntilMs.store(0, std::memory_order_release);
+        pulse.pulseTargetSlot.store(-1, std::memory_order_release);
+        if (pulse.keyECurrentlyHeld.exchange(false, std::memory_order_acq_rel)) {
+            pulse.pulseKeyEUntilMs.store(0, std::memory_order_release);
+            if (host &&
+                host->size >= offsetof(pengvin_host_api_t, input_ext) + sizeof(pengvin_input_ext_api_t) &&
+                host->input_ext.inject_key) {
+                host->input_ext.inject_key(host->input_ext.ctx, PENGVIN_VK_E, false);
+            }
+        }
+    }
+
+    bool QueryBoundPadMask(uint32_t& outMask) const {
+        if (host && enterActionId != 0 &&
+            host->size >= offsetof(pengvin_host_api_t, actions_ext) + sizeof(pengvin_actions_ext_api_t) &&
+            host->actions_ext.get_binding) {
+            pengvin_key_chord_t key{};
+            pengvin_pad_chord_t pad{};
+            if (host->actions_ext.get_binding(host->actions_ext.ctx, enterActionId, &key, &pad)) {
+                outMask = pad.buttons;  // 0 means unbound -> never matches.
+                return true;
+            }
+        }
+        outMask = PENGVIN_PAD_DPAD_LEFT;
+        return false;
+    }
+
+    bool IsBoundPadChordDown(uint32_t padButtons) const {
+        uint32_t boundMask = 0u;
+        QueryBoundPadMask(boundMask);
+        if (boundMask == 0u) return false;
+        return (padButtons & boundMask) == boundMask;
     }
 
     void ApplyConfigLocked() {
@@ -294,33 +379,62 @@ void OnEnterPassengerAction(uintptr_t user, pengvin_action_id_t /*id*/) noexcept
         // Drop immediately if the title is paused (Pause Menu, Settings, Map).
         if (st->IsTitlePausedOrInMenu()) return;
 
-        // If controller hold mode is enabled and D-Pad Left is currently down, let the
-        // hold timer in PassengerMod handle controller presses while keyboard stays instant.
-        if (st->requireControllerHold.load(std::memory_order_acquire)) {
-            uint32_t padButtons = 0u;
-            bool unusedCancel = false;
-            st->SampleInputs(padButtons, unusedCancel);
-            if ((padButtons & PENGVIN_PAD_DPAD_LEFT) != 0u) {
-                return;
-            }
+        uint32_t padButtons = 0u;
+        bool unusedCancel = false;
+        st->SampleInputs(padButtons, unusedCancel);
+        const bool boundPadDown = st->IsBoundPadChordDown(padButtons);
+
+        // If controller hold mode is enabled and the action's bound controller chord is down,
+        // let the hold timer in PassengerMod handle controller presses while keyboard stays instant.
+        if (st->requireControllerHold.load(std::memory_order_acquire) && boundPadDown) {
+            st->pulse.lastTriggerFromPad.store(true, std::memory_order_release);
+            return;
         }
+        st->pulse.lastTriggerFromPad.store(boundPadDown, std::memory_order_release);
         st->pendingActionTrigger.store(true, std::memory_order_release);
     } catch (...) {}
 }
 
 // ---- PengVIn lifecycle callbacks ------------------------------------------
 
-uint32_t OnGamepad(uintptr_t user, uint32_t /*slot*/, bool connected, pengvin_pad_t* pad) noexcept {
+uint32_t OnGamepad(uintptr_t user, uint32_t slot, bool connected, pengvin_pad_t* pad) noexcept {
     try {
         auto* st = reinterpret_cast<PengVInModState*>(user);
-        if (!st) return 0u;
+        if (!st || slot >= kMaxPadSlots) return 0u;
+        const uint32_t slotBit = (1u << slot);
+
         if (connected && pad) {
-            st->pulse.padConnected.store(true, std::memory_order_release);
+            st->pulse.connectedSlotsMask.fetch_or(slotBit, std::memory_order_acq_rel);
+            const bool activeInput =
+                pad->buttons != 0u ||
+                pad->left_trigger > 0.15f || pad->right_trigger > 0.15f ||
+                std::fabs(pad->left_x) > 0.25f || std::fabs(pad->left_y) > 0.25f ||
+                std::fabs(pad->right_x) > 0.25f || std::fabs(pad->right_y) > 0.25f;
+            if (activeInput) {
+                st->pulse.activePadSlot.store(static_cast<int32_t>(slot), std::memory_order_release);
+            }
+
             const int64_t until = st->pulse.pulsePadYUntilMs.load(std::memory_order_acquire);
-            if (until != 0 && SteadyNowMs() < until) {
-                // Inject native Y press so GTA VI tries the locked front passenger door handle
-                // and displays its native Lockpick / Key Cloner / Smash Window choice prompt.
-                pad->buttons |= PENGVIN_PAD_Y;
+            const int32_t targetSlot = st->pulse.pulseTargetSlot.load(std::memory_order_acquire);
+            if (until != 0 && targetSlot == static_cast<int32_t>(slot)) {
+                if (SteadyNowMs() < until) {
+                    // Inject native Y press on the single active controller slot so the title tries
+                    // the locked front passenger door handle and shows its built-in entry prompt.
+                    pad->buttons |= PENGVIN_PAD_Y;
+                } else {
+                    st->pulse.pulsePadYUntilMs.store(0, std::memory_order_release);
+                    st->pulse.pulseTargetSlot.store(-1, std::memory_order_release);
+                }
+            }
+        } else {
+            st->pulse.connectedSlotsMask.fetch_and(~slotBit, std::memory_order_acq_rel);
+            int32_t expectedActive = static_cast<int32_t>(slot);
+            st->pulse.activePadSlot.compare_exchange_strong(
+                expectedActive, -1, std::memory_order_acq_rel, std::memory_order_acquire);
+            int32_t expectedTarget = static_cast<int32_t>(slot);
+            if (st->pulse.pulseTargetSlot.compare_exchange_strong(
+                    expectedTarget, -1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                st->pulse.pulsePadYUntilMs.store(0, std::memory_order_release);
             }
         }
     } catch (...) {}
@@ -335,11 +449,7 @@ void OnTick(uintptr_t user, uint32_t /*frame*/, double dt, bool playerReady) noe
         // Release any injected keyboard E pulse once its ~90ms window completes.
         if (st->pulse.keyECurrentlyHeld.load(std::memory_order_acquire) &&
             SteadyNowMs() >= st->pulse.pulseKeyEUntilMs.load(std::memory_order_acquire)) {
-            if (st->host->size >= offsetof(pengvin_host_api_t, natives_ext) &&
-                st->host->input_ext.inject_key) {
-                st->host->input_ext.inject_key(st->host->input_ext.ctx, PENGVIN_VK_E, false);
-            }
-            st->pulse.keyECurrentlyHeld.store(false, std::memory_order_release);
+            st->ReleaseNativeEnterPulses();
         }
 
         st->SyncConfigIfDirty();
@@ -355,8 +465,11 @@ void OnTick(uintptr_t user, uint32_t /*frame*/, double dt, bool playerReady) noe
 
         const bool titlePaused = st->IsTitlePausedOrInMenu();
         const bool justUnpaused = (dt > 0.15) || (realDt > 0.15);
+        if (titlePaused || !playerReady) {
+            st->ReleaseNativeEnterPulses();
+        }
         if (titlePaused || justUnpaused) {
-            // Discard any D-Pad Left / key press queued while navigating Pause Menu / Map / Settings.
+            // Discard any press queued while navigating Pause Menu / Map / Settings.
             st->pendingActionTrigger.store(false, std::memory_order_release);
             st->postMenuSuppressSeconds = kResumeSuppressSeconds;
         } else if (st->postMenuSuppressSeconds > 0.0) {
@@ -369,10 +482,17 @@ void OnTick(uintptr_t user, uint32_t /*frame*/, double dt, bool playerReady) noe
         bool moveCancel = false;
         st->SampleInputs(padButtons, moveCancel);
 
+        // Always drain pendingActionTrigger even while uiBlocked so triggers pressed during
+        // the post-menu suppression window never fire belatedly once suppression ends.
+        const bool queuedAction = st->pendingActionTrigger.exchange(false, std::memory_order_acq_rel);
+        const bool boundPadDown = st->IsBoundPadChordDown(padButtons);
+        if (!uiBlocked && boundPadDown && st->requireControllerHold.load(std::memory_order_acquire)) {
+            st->pulse.lastTriggerFromPad.store(true, std::memory_order_release);
+        }
+
         InputState input{};
-        input.keyboardTriggerPressed =
-            uiBlocked ? false : st->pendingActionTrigger.exchange(false, std::memory_order_acq_rel);
-        input.padDpadLeftDown = !uiBlocked && ((padButtons & PENGVIN_PAD_DPAD_LEFT) != 0u);
+        input.keyboardTriggerPressed = !uiBlocked && queuedAction;
+        input.padDpadLeftDown = !uiBlocked && boundPadDown;
         input.moveCancelRequested = !uiBlocked && moveCancel;
         input.uiOrMenuBlocked = uiBlocked;
 
@@ -384,6 +504,7 @@ void OnShutdown(uintptr_t user) noexcept {
     try {
         auto* st = reinterpret_cast<PengVInModState*>(user);
         if (st) {
+            st->ReleaseNativeEnterPulses();
             st->backend.Log(LogLevel::Info, "Be Passenger shutting down");
             st->mod.ResetRuntimeState();
         }
@@ -414,7 +535,7 @@ void RegisterSettingsAndActions(PengVInModState* st) {
             cfg.ctx,
             PENGVIN_UTF8_LIT("controller_hold"),
             PENGVIN_UTF8_LIT("Require short hold on controller (0.3s)"),
-            PENGVIN_UTF8_LIT("When enabled, hold D-Pad Left for 0.3s to board as passenger instead of single tap."),
+            PENGVIN_UTF8_LIT("When enabled, hold the bound controller hotkey for 0.3s to board as passenger instead of single tap."),
             false,
             OnControllerHoldChange,
             user);
@@ -537,7 +658,7 @@ void RegisterSettingsAndActions(PengVInModState* st) {
         desc.default_pad = pengvin_pad_chord_t{PENGVIN_PAD_DPAD_LEFT};
         desc.callback = OnEnterPassengerAction;
         desc.user = user;
-        host->actions.register_action(host->actions.ctx, &desc);
+        st->enterActionId = host->actions.register_action(host->actions.ctx, &desc);
     }
 
     st->mod.SetConfig(st->config);
@@ -572,7 +693,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(
 
         g_state->backend.Log(
             LogLevel::Info,
-            "Be Passenger v1.0.8 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
+            "Be Passenger v1.0.9 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
         return true;
     } catch (...) {
         return false;

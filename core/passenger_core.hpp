@@ -60,7 +60,6 @@ struct NativeCapabilities {
     bool getPedRelGroup = false;
     bool getPedDefaultRelGroup = false;
     bool setPedRelGroup = false;
-    bool setRelBetweenGroups = false;
     bool setPedIntoVehicle = false;
     bool isBulletInArea = false;
     bool isExplosionInSphere = false;
@@ -85,6 +84,10 @@ public:
     void SetConfig(const PassengerConfig& config);
     const PassengerConfig& Config() const { return m_config; }
 
+    // Gates build-specific config flags and blackboard hashes when running on an unverified title build.
+    void SetBuild1021Verified(bool verified) { m_build1021Verified = verified; }
+    bool IsBuild1021Verified() const { return m_build1021Verified; }
+
     // Called once per game script tick with frame delta (seconds), player readiness, and input state.
     EntryResult Tick(double dtSeconds, bool playerReady, const InputState& input);
 
@@ -104,13 +107,22 @@ public:
     const NativeCapabilities& Capabilities() const { return m_caps; }
 
 private:
+    struct CalmedNpc {
+        Ped ped{};
+        uint32_t originalRelGroup = 0;
+        bool relGroupChanged = false;
+    };
+
     void ProbeNativesOnce();
     bool EvaluateInputTriggers(double dtSeconds, const InputState& input, bool& outAllowOverride);
     void MaintainPassengerSeatState(Ped playerPed);
     bool UpdateActiveBoarding(double dtSeconds, Ped playerPed, const InputState& input);
     void CancelActiveBoarding(Ped playerPed, const char* reason);
+    void CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoarding, const char* reason);
+    void ClearPlayerFlags(Ped ped, bool clearShuffle, bool clearInterrupt);
     void CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPassengers);
     bool DetectWorldThreatForFriendlyNpcs(Ped playerPed, const char*& outReason) const;
+    void RestoreSingleNpc(const CalmedNpc& entry);
     void RestoreNpcWorldReactions(const char* reason);
     void ReleaseCalmedNpcs();
     bool IsBlockedByGameUiOrPhone(Ped playerPed) const;
@@ -170,8 +182,7 @@ private:
     uint32_t GetPedRelationshipGroupHash(Ped p) const;
     uint32_t GetPedDefaultRelationshipGroupHash(Ped p) const;
     void SetPedRelationshipGroupHash(Ped p, uint32_t groupHash) const;
-    void SetRelationshipBetweenGroups(int relation, uint32_t groupA, uint32_t groupB) const;
-    void SetPedIntoVehicle(Ped p, Vehicle v, int seat) const;
+    bool SetPedIntoVehicle(Ped p, Vehicle v, int seat) const;
     Vehicle GetClosestVehicle(const Vec3& pos, float radius, int flags) const;
     int GetMaxPassengers(Vehicle v) const;
     bool IsSeatFree(Vehicle v, int seat) const;
@@ -179,11 +190,12 @@ private:
     int GetDoorLockStatus(Vehicle v) const;
     void SetDoorsLocked(Vehicle v, int lockStatus) const;
     void ClearPedTasks(Ped p) const;
-    void TaskEnterVehicle(Ped p, Vehicle v, int timeoutMs, int seat, float speed, int flags) const;
+    bool TaskEnterVehicle(Ped p, Vehicle v, int timeoutMs, int seat, float speed, int flags) const;
 
     INativeBackend& m_backend;
     PassengerConfig m_config{};
     NativeCapabilities m_caps{};
+    bool m_build1021Verified = true;
 
     // Input hold / edge tracking.
     double m_yHoldSeconds = 0.0;
@@ -201,14 +213,11 @@ private:
     float m_boardingStartDist = 0.0f;
 
     // Auto-shuffle protection & calm NPC tracking.
-    struct CalmedNpc {
-        Ped ped{};
-        uint32_t originalRelGroup = 0;
-        bool relGroupChanged = false;
-    };
     bool m_passengerSessionActive = false;
     bool m_shuffleFlagApplied = false;
+    bool m_interruptFlagApplied = false;
     double m_sessionGraceSeconds = 0.0;
+    Ped m_sessionPlayerPed{};
     Vehicle m_sessionVehicle{};
     float m_sessionVehInitialBodyHealth = 1.0f;
     bool m_npcWorldReactionsBlocked = false;

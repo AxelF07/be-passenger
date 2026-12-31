@@ -3,7 +3,7 @@ MINGW_CXX ?= x86_64-w64-mingw32-g++
 MINGW_DLLTOOL ?= x86_64-w64-mingw32-dlltool
 
 COMMON_FLAGS = -std=c++20 -O2 -Wall -Wextra -Wpedantic -I.
-VERSION ?= 1.0.8
+VERSION ?= 1.0.9
 PENGVIN_DIR = dist/pengvin/be-passenger
 VICEHOOK_DIR = dist/vicehook
 RELEASE_DIR = dist/release

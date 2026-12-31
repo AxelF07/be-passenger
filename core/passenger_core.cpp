@@ -76,7 +76,9 @@ void PassengerMod::ResetRuntimeState() {
     m_boardingStartDist = 0.0f;
     m_passengerSessionActive = false;
     m_shuffleFlagApplied = false;
+    m_interruptFlagApplied = false;
     m_sessionGraceSeconds = 0.0;
+    m_sessionPlayerPed = Ped{};
     m_sessionVehicle = Vehicle{};
     m_sessionVehInitialBodyHealth = 1.0f;
     m_npcWorldReactionsBlocked = false;
@@ -125,7 +127,6 @@ void PassengerMod::ProbeNativesOnce() {
     m_caps.getPedRelGroup = m_backend.NativeExists(natives::GET_PED_RELATIONSHIP_GROUP_HASH);
     m_caps.getPedDefaultRelGroup = m_backend.NativeExists(natives::GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH);
     m_caps.setPedRelGroup = m_backend.NativeExists(natives::SET_PED_RELATIONSHIP_GROUP_HASH);
-    m_caps.setRelBetweenGroups = m_backend.NativeExists(natives::SET_RELATIONSHIP_BETWEEN_GROUPS);
     m_caps.setPedIntoVehicle = m_backend.NativeExists(natives::SET_PED_INTO_VEHICLE);
     m_caps.isBulletInArea = m_backend.NativeExists(natives::IS_BULLET_IN_AREA);
     m_caps.isExplosionInSphere = m_backend.NativeExists(natives::IS_EXPLOSION_IN_SPHERE);
@@ -281,14 +282,9 @@ void PassengerMod::CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPasse
                 SetPedRelationshipGroupHash(npc, playerRelGroup);
                 relChanged = true;
             }
-            if (m_caps.setRelBetweenGroups && origRelGroup != 0u && origRelGroup != playerRelGroup) {
-                // 0 = Companion in RAGE relationship enum
-                SetRelationshipBetweenGroups(0, playerRelGroup, origRelGroup);
-                SetRelationshipBetweenGroups(0, origRelGroup, playerRelGroup);
-            }
         }
 
-        if (m_caps.setPedConfigFlag) {
+        if (m_build1021Verified && m_caps.setPedConfigFlag) {
             SetPedConfigFlag(npc, natives::kPedConfigFlagPreventJackReaction, true);
             SetPedConfigFlag(npc, natives::kPedConfigFlagPreventDraggedThreat, true);
             SetPedConfigFlag(npc, natives::kPedConfigFlagStayInCarOnJack, true);
@@ -296,7 +292,7 @@ void PassengerMod::CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPasse
         if (m_caps.setBlockingNonTempEvents) {
             SetBlockingOfNonTemporaryEvents(npc, true);
         }
-        if (m_caps.setPedCombatAttributes) {
+        if (m_build1021Verified && m_caps.setPedCombatAttributes) {
             SetPedCombatAttributes(npc, natives::kCombatAttrLeaveVehicles, false);
         }
         if (m_caps.setPedKeepTask) {
@@ -390,29 +386,37 @@ bool PassengerMod::DetectWorldThreatForFriendlyNpcs(Ped playerPed, const char*& 
     return false;
 }
 
+void PassengerMod::RestoreSingleNpc(const CalmedNpc& entry) {
+    const Ped& npc = entry.ped;
+    if (!npc.valid() || !DoesEntityExist(npc) || IsEntityDead(npc)) {
+        return;
+    }
+    if (m_caps.setBlockingNonTempEvents) {
+        SetBlockingOfNonTemporaryEvents(npc, false);
+    }
+    if (m_caps.setPedKeepTask) {
+        SetPedKeepTask(npc, false);
+    }
+    if (m_build1021Verified && m_caps.setPedCombatAttributes) {
+        SetPedCombatAttributes(npc, natives::kCombatAttrLeaveVehicles, true);
+    }
+    if (m_build1021Verified && m_caps.setPedConfigFlag) {
+        SetPedConfigFlag(npc, natives::kPedConfigFlagPreventJackReaction, false);
+        SetPedConfigFlag(npc, natives::kPedConfigFlagPreventDraggedThreat, false);
+        SetPedConfigFlag(npc, natives::kPedConfigFlagStayInCarOnJack, false);
+    }
+    if (entry.relGroupChanged && entry.originalRelGroup != 0u && m_caps.setPedRelGroup) {
+        SetPedRelationshipGroupHash(npc, entry.originalRelGroup);
+    }
+}
+
 void PassengerMod::RestoreNpcWorldReactions(const char* reason) {
     if (!m_npcWorldReactionsBlocked) return;
     if (m_config.npcCalmMode == NpcCalmMode::IgnoreEverything) {
         return;  // User explicitly chose full ignore mode until exit.
     }
     for (const CalmedNpc& entry : m_calmedNpcs) {
-        const Ped& npc = entry.ped;
-        if (npc.valid() && DoesEntityExist(npc) && !IsEntityDead(npc)) {
-            if (m_caps.setBlockingNonTempEvents) {
-                SetBlockingOfNonTemporaryEvents(npc, false);
-            }
-            if (m_caps.setPedCombatAttributes) {
-                SetPedCombatAttributes(npc, natives::kCombatAttrLeaveVehicles, true);
-            }
-            if (m_caps.setPedConfigFlag) {
-                SetPedConfigFlag(npc, natives::kPedConfigFlagPreventJackReaction, false);
-                SetPedConfigFlag(npc, natives::kPedConfigFlagPreventDraggedThreat, false);
-                SetPedConfigFlag(npc, natives::kPedConfigFlagStayInCarOnJack, false);
-            }
-            if (entry.relGroupChanged && entry.originalRelGroup != 0u && m_caps.setPedRelGroup) {
-                SetPedRelationshipGroupHash(npc, entry.originalRelGroup);
-            }
-        }
+        RestoreSingleNpc(entry);
     }
     m_npcWorldReactionsBlocked = false;
     m_calmedNpcs.clear();
@@ -424,48 +428,75 @@ void PassengerMod::RestoreNpcWorldReactions(const char* reason) {
 
 void PassengerMod::ReleaseCalmedNpcs() {
     for (const CalmedNpc& entry : m_calmedNpcs) {
-        const Ped& npc = entry.ped;
-        if (npc.valid() && DoesEntityExist(npc) && !IsEntityDead(npc)) {
-            if (m_caps.setBlockingNonTempEvents) {
-                SetBlockingOfNonTemporaryEvents(npc, false);
-            }
-            if (m_caps.setPedCombatAttributes) {
-                SetPedCombatAttributes(npc, natives::kCombatAttrLeaveVehicles, true);
-            }
-            if (m_caps.setPedConfigFlag) {
-                SetPedConfigFlag(npc, natives::kPedConfigFlagPreventJackReaction, false);
-                SetPedConfigFlag(npc, natives::kPedConfigFlagPreventDraggedThreat, false);
-                SetPedConfigFlag(npc, natives::kPedConfigFlagStayInCarOnJack, false);
-            }
-            if (entry.relGroupChanged && entry.originalRelGroup != 0u && m_caps.setPedRelGroup) {
-                SetPedRelationshipGroupHash(npc, entry.originalRelGroup);
-            }
-        }
+        RestoreSingleNpc(entry);
     }
     m_npcWorldReactionsBlocked = false;
     m_calmedNpcs.clear();
 }
 
-void PassengerMod::CancelActiveBoarding(Ped playerPed, const char* reason) {
-    if (!m_boardingActive) return;
+void PassengerMod::ClearPlayerFlags(Ped ped, bool clearShuffle, bool clearInterrupt) {
+    if (!m_build1021Verified || !m_caps.setPedConfigFlag) {
+        if (clearShuffle) m_shuffleFlagApplied = false;
+        if (clearInterrupt) m_interruptFlagApplied = false;
+        return;
+    }
 
-    if (playerPed.valid() && DoesEntityExist(playerPed) && !IsPedInAnyVehicle(playerPed)) {
-        if (m_caps.clearPedTasks) {
-            ClearPedTasks(playerPed);
+    const Ped target = m_sessionPlayerPed.valid() ? m_sessionPlayerPed : ped;
+    const bool targetExists = target.valid() && DoesEntityExist(target);
+
+    if (clearShuffle && m_shuffleFlagApplied) {
+        if (targetExists) {
+            SetPedConfigFlag(target, natives::kPedConfigFlagPreventAutoShuffle, false);
         }
-        if (m_shuffleFlagApplied && m_caps.setPedConfigFlag) {
-            SetPedConfigFlag(playerPed, natives::kPedConfigFlagPreventAutoShuffle, false);
-            m_shuffleFlagApplied = false;
+        m_shuffleFlagApplied = false;
+    }
+    if (clearInterrupt && m_interruptFlagApplied) {
+        if (targetExists) {
+            SetPedConfigFlag(target, natives::kPedConfigFlagAllowInterruptEntry, false);
+        }
+        m_interruptFlagApplied = false;
+    }
+}
+
+void PassengerMod::CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoarding, const char* reason) {
+    const bool samePed =
+        currentPlayerPed.valid() &&
+        (!m_sessionPlayerPed.valid() || currentPlayerPed == m_sessionPlayerPed);
+    const bool inGameplay =
+        (!m_caps.isGameplayCamRendering || IsGameplayCamRendering()) &&
+        (!m_caps.isCutsceneActive || !IsCutsceneActive());
+
+    if (cancelTasksIfBoarding && m_boardingActive && samePed && inGameplay &&
+        DoesEntityExist(currentPlayerPed) && !IsPedInAnyVehicle(currentPlayerPed)) {
+        if (m_caps.clearPedTasks) {
+            ClearPedTasks(currentPlayerPed);
         }
     }
 
+    ClearPlayerFlags(currentPlayerPed, /*clearShuffle=*/true, /*clearInterrupt=*/true);
     ReleaseCalmedNpcs();
+
     m_boardingActive = false;
     m_boardingVehicle = Vehicle{};
     m_boardingMaxPassengers = 0;
     m_boardingElapsedSeconds = 0.0;
+    m_boardingStartDist = 0.0f;
     m_passengerSessionActive = false;
     m_sessionGraceSeconds = 0.0;
+    m_sessionPlayerPed = Ped{};
+    m_sessionVehicle = Vehicle{};
+
+    if (reason) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "Session cleaned up (%s)", reason);
+        m_backend.Log(LogLevel::Info, msg);
+    }
+}
+
+void PassengerMod::CancelActiveBoarding(Ped playerPed, const char* reason) {
+    if (!m_boardingActive) return;
+
+    CleanupSession(playerPed, /*cancelTasksIfBoarding=*/true, nullptr);
     m_cooldownSeconds = 0.35;
 
     char msg[160];
@@ -476,13 +507,26 @@ void PassengerMod::CancelActiveBoarding(Ped playerPed, const char* reason) {
 bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const InputState& input) {
     if (!m_boardingActive) return false;
 
+    // Abandon stale session without touching tasks on a different player ped or non-gameplay camera.
+    if (m_sessionPlayerPed.valid() && playerPed != m_sessionPlayerPed) {
+        CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "player handle changed");
+        return false;
+    }
+    if ((m_caps.isGameplayCamRendering && !IsGameplayCamRendering()) ||
+        (m_caps.isCutsceneActive && IsCutsceneActive())) {
+        CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "non-gameplay camera or cutscene");
+        return false;
+    }
+
     if (!playerPed.valid() || !DoesEntityExist(playerPed) || IsEntityDead(playerPed) || IsPedRagdoll(playerPed)) {
         CancelActiveBoarding(playerPed, "player state changed");
         return false;
     }
 
-    // Once the player is seated inside, boarding succeeded; Friendly mode now watches for real world threats.
+    // Once the player is seated inside, boarding succeeded; clear entry-interrupt flag 44
+    // while keeping auto-shuffle flag 51 active until exit.
     if (IsPedInAnyVehicle(playerPed)) {
+        ClearPlayerFlags(playerPed, /*clearShuffle=*/false, /*clearInterrupt=*/true);
         if (m_sessionVehicle.valid() && DoesEntityExist(m_sessionVehicle)) {
             if (m_caps.clearLastDamage) {
                 ClearEntityLastDamage(m_sessionVehicle);
@@ -549,7 +593,7 @@ bool PassengerMod::IsBlockedByGameUiOrPhone(Ped playerPed) const {
     if (m_caps.isGameplayCamRendering && !IsGameplayCamRendering()) return true;
     if (playerPed.valid()) {
         if (IsPedUsingPhone(playerPed)) return true;
-        if (IsShopMenuOpen(playerPed)) return true;
+        if (m_build1021Verified && IsShopMenuOpen(playerPed)) return true;
     }
     return false;
 }
@@ -557,17 +601,23 @@ bool PassengerMod::IsBlockedByGameUiOrPhone(Ped playerPed) const {
 void PassengerMod::MaintainPassengerSeatState(Ped playerPed) {
     if (!m_passengerSessionActive) return;
 
+    if (m_sessionPlayerPed.valid() && playerPed != m_sessionPlayerPed) {
+        CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "session player changed");
+        return;
+    }
+
     const bool inVeh = IsPedInAnyVehicle(playerPed);
     const bool gettingIn = IsPedGettingIntoVehicle(playerPed);
 
-    if (m_config.preventAutoShuffle && m_caps.setPedConfigFlag &&
+    if (m_config.preventAutoShuffle && m_build1021Verified && m_caps.setPedConfigFlag &&
         (inVeh || gettingIn || m_sessionGraceSeconds > 0.0)) {
         SetPedConfigFlag(playerPed, natives::kPedConfigFlagPreventAutoShuffle, true);
         m_shuffleFlagApplied = true;
     }
 
     if (inVeh) {
-        // Keep session active while seated; grace resets once inside.
+        // Keep session active while seated; grace resets once inside and interrupt flag 44 is no longer needed.
+        ClearPlayerFlags(playerPed, /*clearShuffle=*/false, /*clearInterrupt=*/true);
         m_sessionGraceSeconds = 0.0;
         return;
     }
@@ -576,17 +626,9 @@ void PassengerMod::MaintainPassengerSeatState(Ped playerPed) {
         return;
     }
 
-    // Player exited or entry failed/timed out: restore normal shuffle behavior and release calmed NPCs.
+    // Player exited or entry failed/timed out: restore normal shuffle/interrupt flags and release calmed NPCs.
     if (!inVeh && !gettingIn && m_sessionGraceSeconds <= 0.0) {
-        if (m_shuffleFlagApplied && m_caps.setPedConfigFlag && DoesEntityExist(playerPed)) {
-            SetPedConfigFlag(playerPed, natives::kPedConfigFlagPreventAutoShuffle, false);
-        }
-        ReleaseCalmedNpcs();
-        m_shuffleFlagApplied = false;
-        m_passengerSessionActive = false;
-        m_boardingActive = false;
-        m_boardingVehicle = Vehicle{};
-        m_sessionVehicle = Vehicle{};
+        CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, nullptr);
     }
 }
 
@@ -601,16 +643,45 @@ EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputSt
         m_dpadLeftHoldSeconds = 0.0;
         m_lbYTriggered = false;
         m_dpadLeftTriggered = false;
+        // Clear active boarding so returning from load/cutscene/switch never cancels unrelated tasks.
+        m_boardingActive = false;
+        m_boardingVehicle = Vehicle{};
+        m_boardingMaxPassengers = 0;
+        m_boardingElapsedSeconds = 0.0;
         return EntryResult::NoAction;
     }
 
     ProbeNativesOnce();
 
+    const Ped playerPed = GetPlayerPed();
+
+    // Handle live mod disable immediately on the script thread before continuing any session state.
+    if (!m_config.enabled) {
+        m_yHoldSeconds = 0.0;
+        m_yHoldTriggered = false;
+        m_dpadLeftHoldSeconds = 0.0;
+        m_lbYTriggered = false;
+        m_dpadLeftTriggered = false;
+        if (m_passengerSessionActive || m_boardingActive || !m_calmedNpcs.empty() ||
+            m_shuffleFlagApplied || m_interruptFlagApplied) {
+            CleanupSession(playerPed, /*cancelTasksIfBoarding=*/true, "mod disabled");
+        }
+        return EntryResult::NoAction;
+    }
+
+    // Handle live config changes mid-ride immediately on the script thread.
+    if (m_config.npcCalmMode == NpcCalmMode::Off &&
+        (!m_calmedNpcs.empty() || m_npcWorldReactionsBlocked)) {
+        ReleaseCalmedNpcs();
+    }
+    if (!m_config.preventAutoShuffle && m_shuffleFlagApplied) {
+        ClearPlayerFlags(playerPed, /*clearShuffle=*/true, /*clearInterrupt=*/false);
+    }
+
     if (m_passengerSessionActive && m_sessionGraceSeconds > 0.0) {
         m_sessionGraceSeconds = std::max(0.0, m_sessionGraceSeconds - dtSeconds);
     }
 
-    const Ped playerPed = GetPlayerPed();
     if (playerPed.valid()) {
         if (UpdateActiveBoarding(dtSeconds, playerPed, input)) {
             return EntryResult::CancelledBoarding;
@@ -625,10 +696,6 @@ EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputSt
             }
         }
         MaintainPassengerSeatState(playerPed);
-    }
-
-    if (!m_config.enabled) {
-        return EntryResult::NoAction;
     }
 
     // Silently ignore triggers while Pause Menu, Map, Settings, Phone, Shop, or Cutscene is open.
@@ -1031,6 +1098,7 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
         return findFailure;
     }
 
+    m_sessionPlayerPed = playerPed;
     m_sessionVehicle = best->handle;
     if (m_caps.clearLastDamage) {
         ClearEntityLastDamage(best->handle);
@@ -1040,8 +1108,9 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
     }
 
     // Apply auto-shuffle prevention & allow interrupting entry before boarding.
-    if (m_caps.setPedConfigFlag) {
+    if (m_build1021Verified && m_caps.setPedConfigFlag) {
         SetPedConfigFlag(playerPed, natives::kPedConfigFlagAllowInterruptEntry, true);
+        m_interruptFlagApplied = true;
         if (m_config.preventAutoShuffle) {
             SetPedConfigFlag(playerPed, natives::kPedConfigFlagPreventAutoShuffle, true);
             m_shuffleFlagApplied = true;
@@ -1049,7 +1118,7 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
     }
 
     // Locked parked vehicle at front passenger door (e.g. lockStatus == 7): pulse native Enter so
-    // GTA VI tries the handle first and shows its native Lockpick / Key Cloner / Smash Window prompt!
+    // the title tries the handle first and shows its built-in Lockpick / Key Cloner / Smash Window prompt.
     const bool useWarp =
         (m_config.enterSpeedMode == EnterSpeedMode::InstantWarp) || !m_caps.taskEnterVehicle;
     const bool driverSeatFree = IsSeatAvailable(best->handle, -1);
@@ -1082,7 +1151,11 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
     }
 
     if (useWarp && m_caps.setPedIntoVehicle) {
-        SetPedIntoVehicle(playerPed, best->handle, best->chosenSeat);
+        if (!SetPedIntoVehicle(playerPed, best->handle, best->chosenSeat)) {
+            CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "SET_PED_INTO_VEHICLE failed");
+            return EntryResult::PlayerUnavailable;
+        }
+        ClearPlayerFlags(playerPed, /*clearShuffle=*/false, /*clearInterrupt=*/true);
         m_boardingActive = false;
     } else if (m_caps.taskEnterVehicle) {
         float enterSpeed = 1.0f;
@@ -1100,19 +1173,23 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
         }
         const int enterFlags =
             !m_calmedNpcs.empty() ? kEnterVehicleFlagsDontJack : kEnterVehicleFlagsNormal;
-        TaskEnterVehicle(
-            playerPed,
-            best->handle,
-            kEnterTimeoutMs,
-            best->chosenSeat,
-            enterSpeed,
-            enterFlags);
+        if (!TaskEnterVehicle(
+                playerPed,
+                best->handle,
+                kEnterTimeoutMs,
+                best->chosenSeat,
+                enterSpeed,
+                enterFlags)) {
+            CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "TASK_ENTER_VEHICLE failed");
+            return EntryResult::PlayerUnavailable;
+        }
         m_boardingActive = true;
         m_boardingVehicle = best->handle;
         m_boardingMaxPassengers = best->maxPassengers;
         m_boardingElapsedSeconds = 0.0;
         m_boardingStartDist = best->distance;
     } else {
+        CleanupSession(playerPed, /*cancelTasksIfBoarding=*/false, "enter native unavailable");
         m_backend.Log(LogLevel::Error, "Neither TASK_ENTER_VEHICLE nor SET_PED_INTO_VEHICLE is available.");
         return EntryResult::PlayerUnavailable;
     }
@@ -1607,23 +1684,13 @@ void PassengerMod::SetPedRelationshipGroupHash(Ped p, uint32_t groupHash) const 
     m_backend.InvokeNative(natives::SET_PED_RELATIONSHIP_GROUP_HASH, args, 3, nullptr, 0);
 }
 
-void PassengerMod::SetRelationshipBetweenGroups(int relation, uint32_t groupA, uint32_t groupB) const {
-    if (groupA == 0u || groupB == 0u || !m_caps.setRelBetweenGroups) return;
-    uint64_t args[3] = {
-        static_cast<uint64_t>(static_cast<uint32_t>(relation)),
-        static_cast<uint64_t>(groupA),
-        static_cast<uint64_t>(groupB),
-    };
-    m_backend.InvokeNative(natives::SET_RELATIONSHIP_BETWEEN_GROUPS, args, 3, nullptr, 0);
-}
-
-void PassengerMod::SetPedIntoVehicle(Ped p, Vehicle v, int seat) const {
-    if (!p.valid() || !v.valid() || !m_caps.setPedIntoVehicle) return;
+bool PassengerMod::SetPedIntoVehicle(Ped p, Vehicle v, int seat) const {
+    if (!p.valid() || !v.valid() || !m_caps.setPedIntoVehicle) return false;
     uint64_t args[5] = {};
     PackEntity(p, args);
     PackEntity(v, &args[2]);
     args[4] = static_cast<uint64_t>(static_cast<int64_t>(seat));
-    m_backend.InvokeNative(natives::SET_PED_INTO_VEHICLE, args, 5, nullptr, 0);
+    return m_backend.InvokeNative(natives::SET_PED_INTO_VEHICLE, args, 5, nullptr, 0);
 }
 
 Vehicle PassengerMod::GetClosestVehicle(const Vec3& pos, float radius, int flags) const {
@@ -1705,15 +1772,15 @@ void PassengerMod::ClearPedTasks(Ped p) const {
     m_backend.InvokeNative(natives::CLEAR_PED_TASKS, args, 4, nullptr, 0);
 }
 
-void PassengerMod::TaskEnterVehicle(
+bool PassengerMod::TaskEnterVehicle(
     Ped p,
     Vehicle v,
     int timeoutMs,
     int seat,
     float speed,
     int flags) const {
-    if (!p.valid() || !v.valid() || !m_caps.taskEnterVehicle) return;
-    // GTA VI 1.0.2.1 signature: TASK_ENTER_VEHICLE(Ped, Vehicle, int timeoutMs, int seat, float speed, int flags)
+    if (!p.valid() || !v.valid() || !m_caps.taskEnterVehicle) return false;
+    // Title build 1.0.2.1 signature: TASK_ENTER_VEHICLE(Ped, Vehicle, int timeoutMs, int seat, float speed, int flags)
     uint64_t args[8] = {};
     PackEntity(p, args);
     PackEntity(v, &args[2]);
@@ -1721,7 +1788,7 @@ void PassengerMod::TaskEnterVehicle(
     args[5] = static_cast<uint64_t>(static_cast<int64_t>(seat));
     args[6] = FloatToCell(speed);
     args[7] = static_cast<uint64_t>(static_cast<uint32_t>(flags));
-    m_backend.InvokeNative(natives::TASK_ENTER_VEHICLE, args, 8, nullptr, 0);
+    return m_backend.InvokeNative(natives::TASK_ENTER_VEHICLE, args, 8, nullptr, 0);
 }
 
 }  // namespace be_passenger
