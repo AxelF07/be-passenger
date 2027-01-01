@@ -377,7 +377,7 @@ void ScriptMain() {
     std::snprintf(
         bootMsg,
         sizeof(bootMsg),
-        "Be Passenger v1.0.15 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
+        "Be Passenger v1.0.16 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
         static_cast<unsigned>(cfg.keyboardVk),
         static_cast<unsigned>(cfg.gamepadMode),
         static_cast<unsigned>(cfg.holdDurationMs),
@@ -418,8 +418,8 @@ void ScriptMain() {
                 input.padDpadLeftDown = !uiBlocked && ((pad.buttons & kXInputGamepadDpadLeft) != 0);
                 input.padYDown = !uiBlocked && ((pad.buttons & kXInputGamepadY) != 0);
                 input.padLbDown = !uiBlocked && ((pad.buttons & kXInputGamepadLeftShoulder) != 0);
-                if (std::abs(static_cast<int>(pad.thumbLX)) > kStickCancelRawThreshold ||
-                    std::abs(static_cast<int>(pad.thumbLY)) > kStickCancelRawThreshold ||
+                const int64_t lx = pad.thumbLX, ly = pad.thumbLY;
+                if (lx * lx + ly * ly > kStickCancelRawThreshold * kStickCancelRawThreshold ||
                     (pad.buttons & kXInputGamepadB) != 0) {
                     input.moveCancelRequested = true;
                 }

@@ -74,6 +74,7 @@ void PassengerMod::ResetRuntimeState() {
     m_lbYTriggered = false;
     m_dpadLeftTriggered = false;
     m_cooldownSeconds = 0.0;
+    m_boardingStop.reset();
     m_boardingActive = false;
     m_boardingVehicle = Vehicle{};
     m_sessionMaxPassengers = 0;
@@ -177,6 +178,7 @@ void PassengerMod::ProbeNativesOnce() {
     m_caps.startLosProbe = m_backend.NativeExists(natives::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE);
     m_caps.getShapeTestResult = m_backend.NativeExists(natives::GET_SHAPE_TEST_RESULT);
     m_caps.clearPedTasks = m_backend.NativeExists(natives::CLEAR_PED_TASKS);
+    m_caps.getScriptTaskStatus = m_backend.NativeExists(natives::GET_SCRIPT_TASK_STATUS);
     m_caps.taskEnterVehicle = m_backend.NativeExists(natives::TASK_ENTER_VEHICLE);
 
     char msg[320];
@@ -578,12 +580,23 @@ void PassengerMod::CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoardi
         (!m_caps.isCutsceneActive || !IsCutsceneActive());
 
     if (cancelTasksIfBoarding && m_boardingActive && samePed && inGameplay &&
-        DoesEntityExist(currentPlayerPed) && !IsPedInAnyVehicle(currentPlayerPed) &&
+        DoesEntityExist(currentPlayerPed) && !IsEntityDead(currentPlayerPed) &&
+        !IsPedRagdoll(currentPlayerPed) && !IsPedInAnyVehicle(currentPlayerPed) &&
         m_boardingVehicle.valid() && DoesEntityExist(m_boardingVehicle) &&
         !IsLoadingScreenActive() && !IsScreenFadedOut()) {
         const Vehicle entering = GetVehiclePedIsEntering(currentPlayerPed);
         if (m_caps.clearPedTasks && (!entering.valid() || entering == m_boardingVehicle)) {
-            ClearPedTasks(currentPlayerPed);
+            const int status = EntryTaskStatus(currentPlayerPed);
+            // An already finished task with no entry target can have been
+            // replaced by an unrelated action while we waited for the door.
+            const bool sent = (status != 7 || entering.valid()) && ClearPedTasks(currentPlayerPed);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                "Boarding stop t=%.2fs targetSeen=%d entryTask=%d clearSent=%d",
+                m_boardingElapsedSeconds, entering.valid(), status, sent);
+            m_backend.Log(LogLevel::Info, msg);
+            if (m_config.enabled && (status == 0 || status == 1))
+                m_boardingStop = BoardingStop{currentPlayerPed, m_boardingVehicle, entering.valid()};
         }
     }
 
@@ -629,8 +642,44 @@ void PassengerMod::CancelActiveBoarding(Ped playerPed, const char* reason) {
     m_cooldownSeconds = 0.35;
 
     char msg[160];
-    std::snprintf(msg, sizeof(msg), "Boarding cancelled (%s)", reason ? reason : "unknown");
+    std::snprintf(msg, sizeof(msg), "Boarding cancellation requested (%s)", reason ? reason : "unknown");
     m_backend.Log(LogLevel::Info, msg);
+}
+
+// A successful native invocation does not guarantee that the approach stopped.
+// Check only during the cancellation cooldown. Never retry after losing the
+// original target, or without a queued/running scripted vehicle entry.
+void PassengerMod::CheckBoardingStop(double dtSeconds, Ped player) {
+    auto& stop = *m_boardingStop;
+    stop.elapsed += dtSeconds;
+    if (stop.elapsed > 0.35 || player != stop.player || !DoesEntityExist(player) ||
+        IsEntityDead(player) || IsPedDeadOrDying(player) || IsPedRagdoll(player) ||
+        IsPedInAnyVehicle(player) || IsBlockedByGameUiOrPhone(player) ||
+        !DoesEntityExist(stop.vehicle) || IsEntityDead(stop.vehicle)) {
+        m_boardingStop.reset();
+        return;
+    }
+    const Vehicle entering = GetVehiclePedIsEntering(player);
+    if ((entering.valid() || stop.targetSeen) && entering != stop.vehicle) {
+        m_boardingStop.reset();
+        return;
+    }
+    stop.targetSeen = entering.valid();
+    const int status = EntryTaskStatus(player);
+    if (status != 0 && status != 1) {
+        m_backend.Log(LogLevel::Info, status == 7 ? "Boarding stop: entry task inactive"
+                                                  : "Boarding stop: entry task unconfirmed");
+        m_boardingStop.reset();
+        return;
+    }
+    if (!stop.retried && stop.elapsed >= 0.10) {
+        stop.retried = true;
+        m_backend.Log(LogLevel::Info, ClearPedTasks(player) ? "Boarding stop: retry sent"
+                                                            : "Boarding stop: retry failed");
+    } else if (stop.retried && stop.elapsed >= 0.25) {
+        m_backend.Log(LogLevel::Info, "Boarding stop: entry task still active after retry");
+        m_boardingStop.reset();
+    }
 }
 
 bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const InputState& input) {
@@ -690,8 +739,10 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
 
     m_boardingElapsedSeconds += dtSeconds;
 
-    // 1) Player pushed left stick / WASD / ZQSD / B / Space -> cancel immediately (after tiny 0.25s grace).
-    if (m_boardingElapsedSeconds >= kBoardingCancelGraceSeconds && input.moveCancelRequested) {
+    // Allow time to release movement held at the trigger, never discard a fresh tap.
+    if (!input.moveCancelRequested) m_moveHeldAtStart = false;
+    if (input.moveCancelRequested && (!m_moveHeldAtStart ||
+                                      m_boardingElapsedSeconds >= kBoardingCancelGraceSeconds)) {
         CancelActiveBoarding(playerPed, "player movement input");
         return true;
     }
@@ -702,11 +753,15 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
         return true;
     }
 
-    const float dist = Distance3D(GetEntityCoords(playerPed), GetEntityCoords(m_boardingVehicle));
+    const Vec3 vehiclePos = GetEntityCoords(m_boardingVehicle);
+    const float dist = Distance3D(GetEntityCoords(playerPed), vehiclePos);
     const float vehSpeed = m_caps.getEntitySpeed ? GetEntitySpeed(m_boardingVehicle) : 0.0f;
     const float maxChaseDist = std::max(m_config.maxSearchDistance + 5.0f, m_boardingStartDist + 4.5f);
 
-    if (dist > maxChaseDist) {
+    // A running player can keep the gap constant while chasing a departing car.
+    const bool chasing = !entering.valid() && dist > 2.5f && dist >= m_boardingStartDist - 0.5f &&
+                         Distance3D(vehiclePos, m_boardingStartPos) > 4.0f;
+    if (dist > maxChaseDist || chasing) {
         CancelActiveBoarding(playerPed, "vehicle drove away");
         return true;
     }
@@ -716,7 +771,8 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
     }
     if (m_boardingElapsedSeconds > kBoardingMaxChaseSeconds) {
         if (m_config.showToasts) m_backend.Toast("Could not board vehicle", 1500);
-        CleanupSession(playerPed, entering == m_boardingVehicle, "boarding timed out");
+        // The game can report no target until the player reaches the door.
+        CancelActiveBoarding(playerPed, "boarding timed out");
         return true;
     }
 
@@ -940,6 +996,8 @@ void PassengerMod::MaintainPassengerSeatState(double dtSeconds, Ped playerPed) {
 }
 
 EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputState& input) {
+    if (!playerReady || !m_config.enabled || input.uiOrMenuBlocked || dtSeconds > 0.5)
+        m_boardingStop.reset();
     if (dtSeconds < 0.0 || dtSeconds > 0.5) {
         dtSeconds = 0.016;
     }
@@ -1019,6 +1077,7 @@ EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputSt
         m_yHoldTriggered = false;
         return EntryResult::NoAction;
     }
+    if (m_boardingStop) CheckBoardingStop(dtSeconds, playerPed);
     if (m_pendingExit) return UpdatePassengerExit(dtSeconds, playerPed, input);
     if (m_passengerSessionActive &&
         (!playerPed.valid() || playerPed != m_sessionPlayerPed || !DoesEntityExist(playerPed) ||
@@ -1061,6 +1120,7 @@ EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputSt
     }
 
     const EntryResult result = TryEnterNearestPassenger(allowOverride);
+    if (m_boardingActive) m_moveHeldAtStart = input.moveCancelRequested;
     if (result == EntryResult::EnteredSeat || result == EntryResult::WaitingForPassenger) {
         m_cooldownSeconds = kTriggerCooldownSeconds;
     }
@@ -1689,6 +1749,8 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
 }
 
 EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& target, bool wasGettingIn) {
+    m_boardingStop.reset();
+    m_moveHeldAtStart = false;
     const bool useWarp = m_config.enterSpeedMode == EnterSpeedMode::InstantWarp;
     if (!useWarp && !m_caps.taskEnterVehicle) {
         LogVehicle(target.handle, target.layout, "animated entry unavailable", target.chosenSeat);
@@ -1809,6 +1871,7 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
         m_boardingVehicle = target.handle;
         m_boardingElapsedSeconds = 0.0;
         m_boardingStartDist = target.distance;
+        m_boardingStartPos = GetEntityCoords(target.handle);
     }
 
     m_passengerSessionActive = true;
@@ -2453,14 +2516,23 @@ void PassengerMod::SetDoorsLocked(Vehicle v, int lockStatus) const {
     }
 }
 
-void PassengerMod::ClearPedTasks(Ped p) const {
-    if (!p.valid() || !m_caps.clearPedTasks) return;
+int PassengerMod::EntryTaskStatus(Ped p) const {
+    if (!m_build1021Verified || !m_caps.getScriptTaskStatus || !p.valid()) return -1;
+    uint64_t args[4]{}, result{};
+    PackEntity(p, args);
+    args[2] = natives::kScriptTaskEnterVehicle;
+    if (!m_backend.InvokeNative(natives::GET_SCRIPT_TASK_STATUS, args, 4, &result, 1)) return -1;
+    return static_cast<int32_t>(result);
+}
+
+bool PassengerMod::ClearPedTasks(Ped p) const {
+    if (!p.valid() || !m_caps.clearPedTasks) return false;
     // GTA VI 1.0.2.1 signature: CLEAR_PED_TASKS(Ped, BOOL, BOOL)
     uint64_t args[4] = {};
     PackEntity(p, args);
     args[2] = 1;
     args[3] = 1;
-    m_backend.InvokeNative(natives::CLEAR_PED_TASKS, args, 4, nullptr, 0);
+    return m_backend.InvokeNative(natives::CLEAR_PED_TASKS, args, 4, nullptr, 0);
 }
 
 bool PassengerMod::TaskEnterVehicle(

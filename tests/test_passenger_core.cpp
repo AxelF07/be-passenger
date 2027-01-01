@@ -101,6 +101,9 @@ public:
 
     // Recorded native actions for assertions.
     int clearTasksCount = 0;
+    int entryTaskStatus = 7;
+    int ignoredClears = 0;
+    bool rejectClear = false;
     std::vector<Ped> clearTasksPeds;
     int taskEnterCount = 0;
     int lastEnterTimeout = 0;
@@ -682,15 +685,25 @@ public:
                 assert(argCount == 3);
                 return true;
 
+            case natives::GET_SCRIPT_TASK_STATUS:
+                assert(argCount == 4 && UnpackEntity(args) == playerPed);
+                assert(args[2] == 48 && args[3] == 0 && resultCap == 1);
+                setInt(entryTaskStatus);
+                return true;
+
             case natives::CLEAR_PED_TASKS:
-                assert(argCount == 4);
+                assert(argCount == 4 && args[2] == 1 && args[3] == 1);
                 clearTasksCount++;
                 clearTasksPeds.push_back(UnpackEntity(args));
+                if (rejectClear) return false;
+                if (ignoredClears > 0) --ignoredClears;
+                else entryTaskStatus = 7;
                 return true;
 
             case natives::TASK_ENTER_VEHICLE:
                 assert(argCount == 8);
                 if (failTaskEnterVehicle) return false;
+                entryTaskStatus = 1;
                 taskEnterCount++;
                 if (targetDriverOnTask) jackTarget = driverNpc;
                 lastEnteredVehicle = UnpackEntity(&args[2]);
@@ -955,13 +968,15 @@ void TestCancelBoardingCalmNpcsAndUiPhoneBlock() {
     assert(backend.taskEnterCount == 0);
 
     // 3) Normal trigger calms NPC driver and uses timeoutMs = -1 (no game warp).
-    assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+    InputState walking = kb;
+    walking.moveCancelRequested = true;
+    assert(mod.Tick(0.016, true, walking) == EntryResult::EnteredSeat);
     assert(backend.lastEnterTimeout == -1);
     assert(backend.calmNonTempTrue >= 1);
     assert(backend.calmLeaveVehFalse >= 1);
     assert(backend.calmKeepTaskTrue >= 1);
 
-    // 4) Pushing left stick after 0.25s grace cancels boarding cleanly & restores NPCs.
+    // 4) Movement held from the trigger gets a short grace period for release.
     InputState move{};
     move.moveCancelRequested = true;
     assert(mod.Tick(0.10, true, move) == EntryResult::NoAction);  // still in 0.25s grace
@@ -1656,6 +1671,110 @@ struct Ride {
         for (int i = 0; i < frames; ++i) mod.Tick(1.0 / 60.0, true, {});
     }
 };
+
+void TestApproachTimeoutWithoutDoorTarget() {
+    for (int i = 0; i < 3; ++i) {
+        Ride r;
+        auto& g = r.game;
+        g.vehicles.front().localPlayerOffset = {-1, -1, 0};
+        if (i == 1) g.missingNatives.insert(natives::GET_SCRIPT_TASK_STATUS);
+        assert(r.press() == EntryResult::EnteredSeat && g.lastEnteredSeat == 1);
+        assert(!g.enteringVehicle.valid() && !g.playerGettingIntoVehicle && g.lastEnterTimeout == -1);
+        if (i == 2) g.entryTaskStatus = 7;  // replaced by unrelated action
+        r.advance(410);
+        assert(!g.clearTasksCount);
+        r.advance(40);
+        assert(g.logged("boarding timed out") && !g.warpCount && g.calmKeepTaskFalse == 1);
+        assert(!g.flag(g.playerPed, 44) && !g.flag(g.playerPed, 51));
+        assert(g.clearTasksCount == (i == 2 ? 0 : 1));
+        if (i == 0) assert(g.logged("entry task inactive"));
+    }
+    std::printf("[PASS] TestApproachTimeoutWithoutDoorTarget\n");
+}
+
+void TestApproachMovementAndChase() {
+    InputState move{.moveCancelRequested=true};
+    Ride tap;
+    assert(tap.press() == EntryResult::EnteredSeat);
+    assert(tap.mod.Tick(.016, true, move) == EntryResult::CancelledBoarding);
+    tap.advance(30);
+    assert(tap.game.clearTasksCount == 1 && !tap.game.warpCount);
+
+    Ride walking;
+    assert(walking.mod.Tick(.016, true, InputState{.keyboardTriggerPressed=true, .moveCancelRequested=true})
+           == EntryResult::EnteredSeat);
+    walking.advance(2);
+    assert(!walking.game.clearTasksCount);
+    assert(walking.mod.Tick(.016, true, move) == EntryResult::CancelledBoarding);
+
+    Ride chase;
+    auto& car = chase.game.vehicles[0];
+    car.pos.x = 3.0f;
+    assert(chase.press() == EntryResult::EnteredSeat);
+    car.speed = 3.0f;
+    for (int i = 0; i < 90; ++i) {
+        car.pos.x += .05f;
+        chase.game.playerPos.x += .05f;
+        chase.advance(1);
+    }
+    assert(chase.game.logged("vehicle drove away") && chase.game.clearTasksCount == 1);
+    assert(chase.game.entryTaskStatus == 7 && !chase.game.warpCount);
+    Ride stationary;
+    assert(stationary.press() == EntryResult::EnteredSeat);
+    stationary.game.playerPos.x = -2.0f;  // walking around a parked vehicle
+    stationary.advance(120);
+    assert(!stationary.game.clearTasksCount);
+    std::printf("[PASS] TestApproachMovementAndChase\n");
+}
+
+void TestBoundedBoardingStop() {
+    for (int i = 0; i < 3; ++i) {
+        Ride r;
+        auto& g = r.game;
+        assert(r.press() == EntryResult::EnteredSeat);
+        g.ignoredClears = i == 0 ? 1 : i == 1 ? 0 : 10;
+        g.rejectClear = i == 1;
+        if (i == 1) g.entryTaskStatus = 0;
+        assert(r.mod.Tick(.02, true, InputState{.moveCancelRequested=true}) == EntryResult::CancelledBoarding);
+        g.rejectClear = false;
+        assert(g.clearTasksCount == 1 && g.calmKeepTaskFalse == 1);
+        r.advance(4);
+        assert(g.clearTasksCount == 1);
+        r.advance(90);
+        assert(g.clearTasksCount == 2 && g.clearTasksPeds.back() == g.playerPed);
+        assert(g.taskEnterCount == 1 && !g.warpCount && g.logged("retry sent"));
+        assert(i == 2 ? g.logged("still active after retry") : g.entryTaskStatus == 7);
+    }
+    std::printf("[PASS] TestBoundedBoardingStop\n");
+}
+
+void TestStopDoesNotFollowPlayerTransitions() {
+    for (int i = 0; i < 13; ++i) {
+        Ride r;
+        auto& g = r.game;
+        if (i == 11) r.mod.SetBuild1021Verified(false);
+        assert(r.press() == EntryResult::EnteredSeat);
+        if (i == 12) g.enteringVehicle = g.vehicles[0].handle;
+        g.ignoredClears = 1;
+        assert(r.mod.Tick(.1, true, InputState{.moveCancelRequested=true}) == EntryResult::CancelledBoarding);
+        assert(g.clearTasksCount == 1);
+        if (i == 0) g.playerPed = {0xCA, 0xFE};
+        if (i == 1) g.enteringVehicle = {0xCA, 0xFE};
+        if (i == 2) g.playerInVehicle = true;
+        if (i == 3) g.vehicles.clear();
+        if (i == 4) g.entryTaskStatus = 7;
+        if (i == 5) g.cutsceneActive = true;
+        if (i == 6) g.playerRagdoll = true;
+        if (i == 7) r.mod.Tick(.02, false, {});
+        if (i == 8) r.mod.Tick(.02, true, InputState{.uiOrMenuBlocked=true});
+        if (i == 9) r.mod.SetConfig(PassengerConfig{.enabled=false});
+        if (i == 10) r.mod.ResetRuntimeState();
+        if (i == 12) g.enteringVehicle = {};
+        r.advance(25);
+        assert(g.clearTasksCount == 1 && !g.warpCount);
+    }
+    std::printf("[PASS] TestStopDoesNotFollowPlayerTransitions\n");
+}
 
 void TestCabinEvidenceAndVehicleLogs() {
     for (auto mode : {SeatSelectionMode::NearestFree, SeatSelectionMode::RearFirst}) {
@@ -2587,9 +2706,15 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     cbs.tick(cbs.user, 170, 0.02, true);
     assert(harness.game.taskEnterCount == 2);
 
-    harness.game.playerInVehicle = true;
+    // A diagonal flick entirely between script ticks must survive release.
+    auto& flick = harness.livePads[0];
+    flick.left_x = flick.left_y = 0.30f;
+    cbs.on_gamepad(cbs.user, 0, true, &flick);
+    flick.left_x = flick.left_y = 0.0f;
+    cbs.on_gamepad(cbs.user, 0, true, &flick);
     cbs.tick(cbs.user, 171, 0.02, true);
-    harness.game.playerInVehicle = false;
+    assert(harness.game.clearTasksCount == 1 && harness.game.entryTaskStatus == 7);
+
     cbs.tick(cbs.user, 172, 0.02, true);
     for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(173 + i), 0.02, true);
 
@@ -2676,6 +2801,10 @@ int main(int argc, char** argv) {
     TestDPadLeftAndAutoShuffleCleanup();
     TestSpeedGuards();
     TestCancelBoardingCalmNpcsAndUiPhoneBlock();
+    TestApproachTimeoutWithoutDoorTarget();
+    TestApproachMovementAndChase();
+    TestBoundedBoardingStop();
+    TestStopDoesNotFollowPlayerTransitions();
     TestLockedFrontPassengerDoorNativePrompt();
     TestNoGlobalRelationshipWritesAndKeepTaskRestored();
     TestLiveDisableAndConfigToggleCleanup();

@@ -25,6 +25,12 @@ constexpr float kStickCancelThreshold = 0.38f;
 constexpr double kResumeSuppressSeconds = 0.40;
 constexpr int64_t kNativeEnterPulseMs = 90;
 
+bool PadCancelsBoarding(const pengvin_pad_t& pad) {
+    return (pad.buttons & PENGVIN_PAD_B) != 0u ||
+           pad.left_x * pad.left_x + pad.left_y * pad.left_y >
+               kStickCancelThreshold * kStickCancelThreshold;
+}
+
 struct NativeEnterPulseState {
     std::atomic<uint32_t> connectedSlotsMask{0u};
     std::atomic<int32_t> triggerPadSlot{-1};
@@ -171,6 +177,7 @@ struct PengVInModState {
     PassengerConfig config{};
     std::atomic<bool> configDirty{false};
     std::atomic<bool> pendingActionTrigger{false};
+    std::atomic<bool> pendingPadCancel{false};
     std::atomic<bool> requireControllerHold{false};
     std::atomic<bool> boundKeyEdgePending{false};
     std::atomic<int64_t> lastBoundKeyDownMs{0};
@@ -313,11 +320,7 @@ struct PengVInModState {
                 pengvin_pad_t pad{};
                 if (host->input.pad_state(slot, &pad)) {
                     outPadButtons |= pad.buttons;
-                    if (std::fabs(pad.left_x) > kStickCancelThreshold ||
-                        std::fabs(pad.left_y) > kStickCancelThreshold ||
-                        (pad.buttons & PENGVIN_PAD_B) != 0u) {
-                        outMoveCancel = true;
-                    }
+                    if (PadCancelsBoarding(pad)) outMoveCancel = true;
                 }
             }
         }
@@ -517,6 +520,8 @@ uint32_t OnGamepad(uintptr_t user, uint32_t slot, bool connected, pengvin_pad_t*
         const uint32_t slotBit = (1u << slot);
 
         if (connected && pad) {
+            // A short flick can return to center before the next script tick.
+            if (PadCancelsBoarding(*pad)) st->pendingPadCancel.store(true, std::memory_order_release);
             st->pulse.connectedSlotsMask.fetch_or(slotBit, std::memory_order_acq_rel);
 
             // Only update triggerPadSlot when this slot actually matches the boarding chord,
@@ -609,6 +614,7 @@ void OnTick(uintptr_t user, uint32_t /*frame*/, double dt, bool playerReady) noe
         uint32_t padButtons = 0u;
         bool moveCancel = false;
         st->SampleInputs(padButtons, moveCancel);
+        if (st->pendingPadCancel.exchange(false, std::memory_order_acq_rel)) moveCancel = true;
 
         // Always drain pendingActionTrigger even while uiBlocked so triggers pressed during
         // the post-menu suppression window never fire belatedly once suppression ends.
@@ -846,7 +852,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(
 
         g_state->backend.Log(
             LogLevel::Info,
-            "Be Passenger v1.0.15 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
+            "Be Passenger v1.0.16 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
         return true;
     } catch (...) {
         return false;

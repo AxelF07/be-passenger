@@ -18,7 +18,7 @@ Be Passenger is maintained by [AxelF](https://git.gtahub.st/AxelF/be-passenger).
 - **Full cars** — Free seats take priority. For a stopped two-seater, stand beside the passenger door and use *Auto*, *Walk* or *Run*. Your character tries to pull the front passenger out and take the seat in one action. Entry stops if the driver or another occupant becomes the target. With NPC calming enabled, the mod briefly discourages the displaced passenger from pulling you back out. It restores the original flags six seconds after boarding or earlier on cleanup or threat release. In larger full cars the mod asks the front passenger to exit, then waits up to six seconds for a vacancy. Both actions exclude mission passengers and players.
 - **Locked doors** — On PengVIn, stand beside the front passenger door of a locked parked car to request the title’s **Lockpick / Key Cloner / Smash Window** prompt.
 - **NPC reactions** — *Friendly* keeps occupants calm until a threat such as gunfire, aiming, an explosion, damage or a wanted level increase. *Ignore Everything* maintains calm until exit. *Off* leaves NPC behavior alone, including driver protection.
-- **Cancellation** — Use the left stick, WASD, ZQSD, B or Space to cancel an approach. Boarding stops if the vehicle drives away. Menus and phone use suppress new requests.
+- **Cancellation** — Move the left stick or press WASD, ZQSD, B or Space to cancel an approach. If already moving when you trigger boarding, release the controls within 0.25 seconds to continue. The mod cancels the approach when the vehicle drives away or after seven seconds. Menus and phone use suppress new requests.
 
 Some cargo vans report rear seats that cannot be reached. For the affected Speedo and Rumpo layouts, animated entry uses the front passenger door unless someone is already riding in the back. Unusual layouts may have fewer available seats. Use the title’s own boarding controls for public transit. Build-specific flags and the shuffle control guard require the host to report the exact title build timestamp.
 
@@ -50,7 +50,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.15-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.15).
+1. Download `be-passenger-1.0.16-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.16).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -63,7 +63,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 ### 2. ViceHook / VISE (Windows)
 
-1. Download `be-passenger-1.0.15-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.15).
+1. Download `be-passenger-1.0.16-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.16).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll`.
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).

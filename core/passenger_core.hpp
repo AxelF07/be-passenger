@@ -97,6 +97,7 @@ struct NativeCapabilities {
     bool startLosProbe = false;
     bool getShapeTestResult = false;
     bool clearPedTasks = false;
+    bool getScriptTaskStatus = false;
     bool taskEnterVehicle = false;
 };
 
@@ -145,6 +146,7 @@ private:
     void MaintainPassengerSeatState(double dtSeconds, Ped playerPed);
     bool UpdateActiveBoarding(double dtSeconds, Ped playerPed, const InputState& input);
     void CancelActiveBoarding(Ped playerPed, const char* reason);
+    void CheckBoardingStop(double dtSeconds, Ped playerPed);
     void CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoarding, const char* reason);
     void ClearPlayerFlags(Ped ped, bool clearShuffle, bool clearInterrupt);
     void CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPassengers);
@@ -241,7 +243,8 @@ private:
     int GetSeatPedIsUsing(Ped p) const;
     int GetDoorLockStatus(Vehicle v) const;
     void SetDoorsLocked(Vehicle v, int lockStatus) const;
-    void ClearPedTasks(Ped p) const;
+    bool ClearPedTasks(Ped p) const;
+    int EntryTaskStatus(Ped p) const;
     bool TaskEnterVehicle(Ped p, Vehicle v, int timeoutMs, int seat, float speed, int flags) const;
 
     INativeBackend& m_backend;
@@ -266,6 +269,14 @@ private:
         double elapsed = 0;
     };
     std::optional<ExitRequest> m_pendingExit;
+    struct BoardingStop {
+        Ped player;
+        Vehicle vehicle;
+        bool targetSeen;
+        double elapsed = 0.0;
+        bool retried = false;
+    };
+    std::optional<BoardingStop> m_boardingStop;
     Ped m_originalDriver{};
     Ped m_boardingPassenger{};  // Original occupant of seat 0 on a two-seater.
     std::optional<bool> m_passengerReactionOriginal;
@@ -278,6 +289,8 @@ private:
     int m_sessionMaxPassengers = 0;
     double m_boardingElapsedSeconds = 0.0;
     float m_boardingStartDist = 0.0f;
+    Vec3 m_boardingStartPos{};
+    bool m_moveHeldAtStart = false;
 
     // Auto-shuffle protection & calm NPC tracking.
     bool m_passengerSessionActive = false;
