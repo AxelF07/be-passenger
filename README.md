@@ -50,7 +50,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.17-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.17).
+1. Download `be-passenger-1.1.0-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.1.0).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -63,7 +63,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 ### 2. ViceHook / VISE (Windows)
 
-1. Download `be-passenger-1.0.17-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.17).
+1. Download `be-passenger-1.1.0-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.1.0).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll`.
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).

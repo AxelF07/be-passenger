@@ -3,7 +3,7 @@ MINGW_CXX ?= x86_64-w64-mingw32-g++
 MINGW_DLLTOOL ?= x86_64-w64-mingw32-dlltool
 
 COMMON_FLAGS = -std=c++20 -O2 -Wall -Wextra -Wpedantic -I.
-VERSION ?= 1.0.17
+VERSION ?= 1.1.0
 PENGVIN_DIR = dist/pengvin/be-passenger
 PENGVIN_MODS_DIR ?= $(HOME)/.local/share/PengVIn/mods
 PENGVIN_FILES = libbe_passenger.so mod.toml README.md LICENSE icon.svg

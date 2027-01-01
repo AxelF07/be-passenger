@@ -377,7 +377,7 @@ void ScriptMain() {
     std::snprintf(
         bootMsg,
         sizeof(bootMsg),
-        "Be Passenger v1.0.17 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
+        "Be Passenger v1.1.0 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
         static_cast<unsigned>(cfg.keyboardVk),
         static_cast<unsigned>(cfg.gamepadMode),
         static_cast<unsigned>(cfg.holdDurationMs),
