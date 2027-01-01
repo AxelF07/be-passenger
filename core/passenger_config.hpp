@@ -67,6 +67,8 @@ enum class EntryResult : uint8_t {
     BlockedByUi = 8,
     CancelledBoarding = 9,
     WaitingForPassenger = 10,
+    MotorcycleOutOfReach = 11,
+    PillionAnimationUnavailable = 12,
 };
 
 }  // namespace be_passenger

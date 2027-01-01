@@ -12,9 +12,9 @@ Be Passenger is maintained by [AxelF](https://git.gtahub.st/AxelF/be-passenger).
 ## Features
 
 - **Seat selection** — With *Nearest Free Seat*, approach from the driver's side to try rear left, then rear right before the front passenger seat. Approach from the right to try the closest row first. *Front Passenger First* and *Rear Seats First* override the default. The mod checks capacity, doors and seat markers to filter out cargo positions.
-- **Animated boarding** — *Auto* walks to close stationary vehicles and runs to farther or moving vehicles. *Walk* and *Run* set a fixed pace. Only *Instant Warp* asks the title to place you directly into a seat. Seats marked as warp-only are skipped in animated modes.
+- **Animated boarding** — *Auto* walks to close stationary vehicles and runs to farther or moving vehicles. *Walk* and *Run* set a fixed pace. Only *Instant Warp* requests direct placement. Animated modes skip seats marked as warp-only except for the motorcycle case below.
 - **Driver protection** — Boarding stops if the player starts targeting the driver. *Stay in passenger seat* guards against automatic seat changes and blocks the shuffle control while seated in front or on the pillion. The mod also protects a calm NPC driver against being pulled out. Exit, aim and fire controls remain available. If the title still puts you in control, the passenger session ends without moving either character.
-- **Motorcycles** — For animated entry with a rider present, stand within 2.5 m of a stopped bike with a free pillion seat. Bikes with a single seat are excluded.
+- **Motorcycles** — Stand within 2.5 m of a stopped motorcycle with a free pillion seat. Some two-seat models mark that seat as warp-only. On verified build 1.0.2.1 the mod tries an animated mount if both seat checks confirm it is free. If the title declines the animation, the mod does not switch to *Instant Warp*. Single-seat bikes are excluded.
 - **Full cars** — Free seats take priority. For a stopped two-seater, stand beside the passenger door and use *Auto*, *Walk* or *Run*. Your character tries to pull the front passenger out and take the seat in one action. Entry stops if the driver or another occupant becomes the target. With NPC calming enabled, the mod briefly discourages the displaced passenger from pulling you back out. It restores the original flags six seconds after boarding or earlier on cleanup or threat release. In larger full cars the mod asks the front passenger to exit, then waits up to six seconds for a vacancy. Both actions exclude mission passengers and players.
 - **Locked doors** — On PengVIn, stand beside the front passenger door of a locked parked car to request the title’s **Lockpick / Key Cloner / Smash Window** prompt.
 - **NPC reactions** — *Friendly* keeps occupants calm until a threat such as gunfire, aiming, an explosion, damage or a wanted level increase. *Ignore Everything* maintains calm until exit. *Off* leaves NPC behavior alone, including driver protection.
@@ -50,7 +50,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.16-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.16).
+1. Download `be-passenger-1.0.17-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.17).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -63,7 +63,7 @@ Some cargo vans report rear seats that cannot be reached. For the affected Speed
 
 ### 2. ViceHook / VISE (Windows)
 
-1. Download `be-passenger-1.0.16-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.16).
+1. Download `be-passenger-1.0.17-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.17).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll`.
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).

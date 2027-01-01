@@ -19,7 +19,10 @@ constexpr float kThreatBulletRadius = 35.0f;
 constexpr float kThreatExplosionRadius = 45.0f;
 constexpr float kThreatBodyDamageDelta = 0.15f;
 constexpr int kEnterTimeoutMs = -1;  // -1 disables RAGE's automatic timeout teleport into fleeing cars!
-constexpr int kEnterVehicleFlagsDontJack = 1 | 64; // ECF_RESUME_IF_INTERRUPTED | ECF_DONT_JACK_ANYONE
+constexpr int kEnterFreeSeatFlags = 1 | 64;  // Preserve the established free-seat request.
+// 1.0.2.1 CVehicleEnterExitFlags bit indices. On a marked pillion avoid
+// WarpIfDoorBlocked (6) and request DontDefaultWarpIfDoorBlocked (8) and DontJackAnyone (14).
+constexpr int kMarkedPillionFlags = 1 | (1 << 8) | (1 << 14);
 // The previous occupied-seat request (1 | 8) produced instant placement.
 // Use the JackIfOccupied bit without Warp. Keep normal free-seat entry separate.
 constexpr int kEnterOccupiedPassenger = 1 | (1 << 2);
@@ -769,6 +772,14 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
         CancelActiveBoarding(playerPed, "vehicle accelerated away");
         return true;
     }
+    // A motorcycle can advertise a free seat but decline the scripted animation.
+    // Release the rider promptly if the task ended before boarding even started.
+    if (m_sessionBike && m_notifyPending && m_boardingElapsedSeconds >= 1.0 &&
+        !entering.valid() && !IsPedGettingIntoVehicle(playerPed) && EntryTaskStatus(playerPed) == 7) {
+        CleanupSession(playerPed, false, "pillion entry inactive before mount");
+        if (m_config.showToasts) m_backend.Toast("Pillion animation unavailable", 1800);
+        return true;
+    }
     if (m_boardingElapsedSeconds > kBoardingMaxChaseSeconds) {
         if (m_config.showToasts) m_backend.Toast("Could not board vehicle", 1500);
         // The game can report no target until the player reaches the door.
@@ -807,6 +818,12 @@ bool PassengerMod::IsJackingDriver(Ped playerPed, Vehicle veh) const {
 const char* PassengerMod::UnsafeEntryReason(Ped player, Vehicle veh) {
     uint64_t args[2]{}, result[2]{};
     PackEntity(player, args);
+    if (m_sessionBike) {
+        Ped rider{}, passenger{};
+        if (!ReadSeat(veh, -1, rider) || rider != m_originalDriver) return "motorcycle rider changed";
+        if (!ReadSeat(veh, 0, passenger) || (passenger.valid() && passenger != player))
+            return "pillion no longer free";
+    }
     if (m_boardingPassenger.valid()) {
         Ped driver{}, passenger{};
         if (!ReadSeat(veh, -1, driver) || driver != m_originalDriver)
@@ -1522,24 +1539,35 @@ std::optional<VehicleCandidate> PassengerMod::FindBestVehicle(
         const bool hasLocal = GetOffsetFromEntity(veh, playerPos, localOffset);
         cand.playerOnPassengerSide = hasLocal && localOffset.x >= 0.0f;
         const bool bike = layout.kind == VehicleKind::Motorcycle;
-        cand.chosenSeat = FindFreePassengerSeat(veh, layout.limit, playerPos, warpMode);
+        cand.markedPillion = bike && !warpMode && IsSeatWarpOnly(veh, 0);
         Ped driver{};
         if (!ReadSeat(veh, -1, driver)) {
             rejected(EntryResult::NoFreePassengerSeat, "driver unreadable");
             if (priority) return std::nullopt;
             continue;
         }
-        if (bike && !warpMode && driver.valid() &&
+        if (bike && !warpMode && (driver.valid() || cand.markedPillion) &&
             (!m_caps.getEntitySpeed || dist > 2.5f || cand.speed > 0.5f)) {
-            rejected(EntryResult::NoFreePassengerSeat, "rider moving or too far");
+            rejected(EntryResult::MotorcycleOutOfReach, "rider moving or too far");
             if (priority) return std::nullopt;
             continue;
         }
+        // The layout marker does not tell us whether anyone occupies the seat.
+        // Only bypass that marker for a verified two-seat motorcycle. Both
+        // occupancy checks remain mandatory here and again at submission.
+        if (cand.markedPillion && (!m_build1021Verified || layout.seats != 2 || layout.raw != 1 ||
+            !m_caps.taskEnterVehicle || !m_caps.clearPedTasks || !m_caps.getJackTarget ||
+            !m_backend.NativeExists(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER))) {
+            rejected(EntryResult::PillionAnimationUnavailable, "pillion animation unsupported");
+            if (priority) return std::nullopt;
+            continue;
+        }
+        cand.chosenSeat = FindFreePassengerSeat(veh, layout.limit, playerPos, warpMode || cand.markedPillion);
         if (cand.chosenSeat < 0) {
             Ped passenger{};
             if (enteringVehicle.valid() || !CanRequestExit(cand, playerPed, passenger)) {
-                rejected(EntryResult::NoFreePassengerSeat, bike && !warpMode && IsSeatWarpOnly(veh, 0)
-                    ? "pillion marked warp-only" : "no accessible free seat");
+                rejected(EntryResult::NoFreePassengerSeat, bike
+                    ? "pillion occupied or unavailable" : "no accessible free seat");
                 if (priority) return std::nullopt;
                 continue;
             }
@@ -1712,6 +1740,10 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
         if (m_config.showToasts) {
             if (findFailure == EntryResult::NoFreePassengerSeat) {
                 m_backend.Toast("No free passenger seat", 1800);
+            } else if (findFailure == EntryResult::MotorcycleOutOfReach) {
+                m_backend.Toast("Move closer to a stopped motorcycle", 1800);
+            } else if (findFailure == EntryResult::PillionAnimationUnavailable) {
+                m_backend.Toast("Pillion animation unavailable", 1800);
             } else if (findFailure == EntryResult::VehicleTooFast) {
                 m_backend.Toast("Vehicle is moving too fast", 1800);
             } else if (findFailure == EntryResult::NoVehicleNearby) {
@@ -1765,7 +1797,7 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
     }
     if (!ReadSeat(target.handle, -1, driver) || target.chosenSeat < 0 ||
         (passenger.valid() ? (!driver.valid() || driver == passenger)
-                           : !IsSeatAvailable(target.handle, target.chosenSeat, useWarp)) ||
+                           : !IsSeatAvailable(target.handle, target.chosenSeat, useWarp || target.markedPillion)) ||
         (useWarp && !m_caps.setPedIntoVehicle)) {
         LogVehicle(target.handle, target.layout, "seat no longer available", target.chosenSeat);
         return EntryResult::NoFreePassengerSeat;
@@ -1773,7 +1805,8 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
     m_originalDriver = driver;
     m_boardingPassenger = passenger;
     m_sessionBike = target.layout.kind == VehicleKind::Motorcycle;
-    const char* action = passenger.valid() ? "player removing front passenger" :
+    const char* action = target.markedPillion ? "animated pillion request (warp-only marker)" :
+                         passenger.valid() ? "player removing front passenger" :
                          useWarp ? "direct request" : "animated request";
     LogVehicle(target.handle, target.layout, action, target.chosenSeat);
     m_sessionPlayerPed = playerPed;
@@ -1856,7 +1889,8 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
             ApplyFlag(passenger, natives::kPedConfigFlagPreventJackReaction, m_passengerReactionOriginal);
             ApplyFlag(passenger, natives::kPedConfigFlagNotAllowedToJackPlayers, m_passengerJackOriginal);
         }
-        const int enterFlags = passenger.valid() ? kEnterOccupiedPassenger : kEnterVehicleFlagsDontJack;
+        const int enterFlags = target.markedPillion ? kMarkedPillionFlags :
+                               passenger.valid() ? kEnterOccupiedPassenger : kEnterFreeSeatFlags;
         if (!TaskEnterVehicle(
                 playerPed,
                 target.handle,

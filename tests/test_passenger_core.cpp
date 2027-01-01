@@ -1524,7 +1524,7 @@ void TestStayPassengerHysteresisAnd3CellVehicleUsing() {
     InputState kb{};
     kb.keyboardTriggerPressed = true;
     assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
-    // Must always pass ECF_RESUME_IF_INTERRUPTED | ECF_DONT_JACK_ANYONE (65).
+    // Keep the existing free car seat request unchanged.
     assert(backend.lastEnterFlags == (1 | 64));
 
     // Sit inside the car.
@@ -1916,11 +1916,104 @@ void TestMotorcyclePillion() {
     Ride limited;
     limited.game.vehicles[0].kind = VehicleKind::Motorcycle;
     limited.game.vehicles[0].warpOnlySeats.insert(0);
-    assert(limited.press() == EntryResult::NoFreePassengerSeat);
-    assert(limited.game.logged("pillion marked warp-only") && !limited.game.warpCount);
+    assert(limited.press() == EntryResult::PillionAnimationUnavailable);
+    assert(limited.game.logged("pillion animation unsupported") && !limited.game.warpCount);
     limited.mod.SetConfig(PassengerConfig{.enterSpeedMode=EnterSpeedMode::InstantWarp});
     assert(limited.press() == EntryResult::EnteredSeat && limited.game.warpCount == 1);
     std::printf("[PASS] TestMotorcyclePillion\n");
+}
+
+struct MarkedMotorcycle : Ride {
+    MarkedMotorcycle() {
+        auto& bike = game.vehicles[0];
+        bike.kind = VehicleKind::Motorcycle;
+        bike.modelHash = 0x303FCE14BF767611ull;
+        bike.modelSeats = 2;
+        bike.maxPassengers = 1;
+        bike.warpOnlySeats.insert(0);
+    }
+};
+
+void TestMarkedMotorcycleEntry() {
+    for (auto mode : {EnterSpeedMode::Auto, EnterSpeedMode::Walk, EnterSpeedMode::Run}) {
+        MarkedMotorcycle r;
+        auto& g = r.game;
+        r.mod.SetConfig(PassengerConfig{.enterSpeedMode=mode});
+        assert(r.press() == EntryResult::EnteredSeat);
+        assert(g.taskEnterCount == 1 && g.lastEnterTimeout == -1 && g.lastEnteredSeat == 0);
+        assert(g.lastEnterFlags == (1 | 256 | 16384) && !g.warpCount && g.exitRequests.empty());
+        assert(g.logged("animated pillion request") && g.toasts.empty());
+        assert(g.flag(g.driverNpc, 3) && g.flag(g.driverNpc, 46));
+        g.enteringVehicle = g.vehicles[0].handle;
+        g.playerGettingIntoVehicle = true;
+        r.advance(10);
+        assert(g.toasts.size() == 1 && g.toasts[0].find("pillion") != std::string::npos);
+        g.enteringVehicle = {};
+        g.playerGettingIntoVehicle = false;
+        r.sit();
+        r.advance(1800);
+        assert(g.logged("bike=1 originalDriver=1") && g.shuffleBlocks == 1801);
+        assert(!g.warpCount && !g.clearTasksCount && g.taskEnterCount == 1);
+    }
+    MarkedMotorcycle direct;
+    direct.mod.SetConfig(PassengerConfig{.enterSpeedMode=EnterSpeedMode::InstantWarp});
+    assert(direct.press() == EntryResult::EnteredSeat && direct.game.warpCount == 1);
+    assert(!direct.game.taskEnterCount);
+    std::printf("[PASS] TestMarkedMotorcycleEntry\n");
+}
+
+void TestMarkedMotorcycleEligibility() {
+    for (int i = 0; i < 13; ++i) {
+        MarkedMotorcycle r;
+        auto& g = r.game;
+        auto& bike = g.vehicles[0];
+        if (i == 0) bike.occupiedSeats.insert(0);
+        if (i == 1) g.hasFrontPassengerNpc = true;
+        if (i == 2) bike.speed = 0.6f;
+        if (i == 3) bike.pos.x = 2.6f;
+        if (i == 4) bike.modelSeats = 1;
+        if (i == 5) r.mod.SetBuild1021Verified(false);
+        if (i == 6) g.missingNatives.insert(natives::CLEAR_PED_TASKS);
+        if (i == 7) g.missingNatives.insert(natives::GET_JACK_TARGET);
+        if (i == 8) g.missingNatives.insert(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER);
+        if (i == 9) g.unreadableSeat = true;
+        if (i == 10) bike.kind = VehicleKind::Bicycle;
+        if (i == 11) bike.kind = VehicleKind::Car;
+        if (i == 12) g.missingNatives.insert(natives::GET_ENTITY_SPEED);
+        const auto result = r.press();
+        assert(result != EntryResult::EnteredSeat && !g.warpCount && !g.taskEnterCount);
+        assert(g.configFlagCalls.empty() && g.exitRequests.empty() && !g.calmKeepTaskTrue);
+        if (i == 2 || i == 3) assert(result == EntryResult::MotorcycleOutOfReach);
+        if (i == 0 || i == 1) assert(result == EntryResult::NoFreePassengerSeat);
+    }
+    std::printf("[PASS] TestMarkedMotorcycleEligibility\n");
+}
+
+void TestMarkedMotorcycleInterruption() {
+    for (int i = 0; i < 6; ++i) {
+        MarkedMotorcycle r;
+        auto& g = r.game;
+        if (i == 0) g.failTaskEnterVehicle = true;
+        if (i == 1) g.targetDriverOnTask = true;
+        const auto start = r.press();
+        if (i == 0) assert(start == EntryResult::PlayerUnavailable);
+        if (i == 1) assert(start == EntryResult::CancelledBoarding);
+        if (i >= 2) assert(start == EntryResult::EnteredSeat);
+        if (i == 2) g.driverLeft = true;
+        if (i == 3) g.hasFrontPassengerNpc = true;
+        if (i == 4) g.entryTaskStatus = 7;
+        if (i == 5) r.mod.Tick(.02, true, InputState{.moveCancelRequested=true});
+        r.advance(80);
+        if (i == 4) {
+            assert(g.logged("pillion entry inactive before mount") && g.toasts.size() == 1);
+            assert(g.toasts[0] == "Pillion animation unavailable");
+        } else assert(g.toasts.empty());
+        assert(!g.warpCount && g.exitRequests.empty() && g.calmKeepTaskFalse == 1);
+        assert(!g.flag(g.driverNpc, 3) && !g.flag(g.driverNpc, 46));
+        assert(!g.flag(g.playerPed, 51) && !g.flag(g.playerPed, 44));
+        assert(g.clearTasksCount == (i == 0 || i == 4 ? 0 : 1));
+    }
+    std::printf("[PASS] TestMarkedMotorcycleInterruption\n");
 }
 
 struct FullRide : Ride {
@@ -2817,6 +2910,9 @@ int main(int argc, char** argv) {
     TestDriverSideAndEarlyInterruption();
     TestUnconfirmedPlacementCleanup();
     TestMotorcyclePillion();
+    TestMarkedMotorcycleEntry();
+    TestMarkedMotorcycleEligibility();
+    TestMarkedMotorcycleInterruption();
     TestOccupiedCoupePlayerEntry();
     TestOccupiedCoupeFailClosed();
     TestCargoVanMarkers();

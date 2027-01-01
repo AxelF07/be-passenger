@@ -24,6 +24,7 @@ struct VehicleLayout {
 struct VehicleCandidate {
     VehicleLayout layout{};
     bool needsExit = false;
+    bool markedPillion = false;
     Vehicle handle{};
     float distance = 0.0f;
     float speed = 0.0f;
