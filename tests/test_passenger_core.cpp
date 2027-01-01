@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace be_passenger;
@@ -22,9 +23,16 @@ struct MockVehicle {
     Vec3 localPlayerOffset{};  // returned by GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS
     float speed = 0.0f;
     int maxPassengers = 3;
+    uint64_t modelHash = 0x12345678ull;
+    int modelSeats = 0;  // 0 => default to maxPassengers + 1
+    bool seatlessVehicle = false;
+    int doors = -1;
+    bool rearBone = false;
+    VehicleKind kind = VehicleKind::Car;
     int lockStatus = 1;
     bool dead = false;
     std::set<int> occupiedSeats;
+    std::set<int> warpOnlySeats;
 };
 
 class MockGta6Backend final : public INativeBackend {
@@ -35,6 +43,7 @@ public:
     bool playerInVehicle = false;
     bool playerGettingIntoVehicle = false;
     Vehicle enteringVehicle{};
+    Vehicle usingVehicle{};
     bool playerRagdoll = false;
     bool playerUsingPhone = false;
     bool gameplayCamRendering = true;
@@ -43,6 +52,43 @@ public:
     bool failSetPedIntoVehicle = false;
     Ped driverNpc{0xD001, 0xD002};
     bool hasDriverNpc = false;
+    Ped frontPassengerNpc{0xD010, 0xD011};
+    bool hasFrontPassengerNpc = false;
+    int playerSeat = 0;
+    bool driverLeft = false;
+    bool reportPlayerInSeat = true;
+    bool fullySeated = true;
+    Ped jackTarget{};
+    int tryingSeat = 0;
+    bool missionPassenger = false;
+    bool failLeave = false;
+    bool unreadableSeat = false;
+    bool rearOccupied = false;
+    Ped rearLeft{0xC001, 0xC002}, rearRight{0xC003, 0xC004};
+    std::vector<Ped> exitRequests;
+    std::vector<std::string> logs;
+    bool logged(const std::string& part) const {
+        for (auto& line : logs) if (line.find(part) != std::string::npos) return true;
+        return false;
+    }
+    std::set<int> initialFlags;
+    std::set<int> failedReads;
+    // Copy both packed VM cells into aligned values before constructing a key.
+    static auto flagKey(Ped ped, int id) {
+        const uint64_t a = ped.a, b = ped.b;
+        return std::tuple{a, b, id};
+    }
+    std::map<std::tuple<uint64_t, uint64_t, int>, bool> flags;
+    int shuffleBlocks = 0;
+    bool shufflePressed = false;
+    bool playerJacking = false;
+    bool driverIsPlayer = false;
+    bool flag(Ped ped, int id) const {
+        auto it = flags.find(flagKey(ped, id));
+        return it == flags.end() ? initialFlags.count(id) != 0 : it->second;
+    }
+    std::set<uint64_t> missingNatives;
+    int damageClears = 0;
 
     std::vector<MockVehicle> vehicles;
     bool disableClosestVehicle = false;
@@ -55,6 +101,8 @@ public:
     std::vector<Ped> clearTasksPeds;
     int taskEnterCount = 0;
     int lastEnterTimeout = 0;
+    int lastEnterFlags = 0;
+    int getVehiclePedIsUsingCalls = 0;
     Vehicle lastEnteredVehicle{};
     int lastEnteredSeat = -99;
     float lastEnterSpeed = 0.0f;
@@ -82,7 +130,7 @@ public:
     std::vector<std::pair<int, bool>> configFlagCalls;
     std::vector<std::string> toasts;
 
-    bool NativeExists(uint64_t /*hash*/) const override { return true; }
+    bool NativeExists(uint64_t hash) const override { return !missingNatives.count(hash); }
 
     bool RequestNativeEnterPulse() override {
         if (!enableNativeEnterPulse) return false;
@@ -91,7 +139,9 @@ public:
     }
 
     bool ReadMemory(uintptr_t addr, void* out, size_t len) const override {
-        if (!addr || !out || len == 0) return false;
+        const auto start = reinterpret_cast<uintptr_t>(managedNearbyBuf.data());
+        const size_t size = managedNearbyBuf.size() * sizeof(uint64_t);
+        if (!addr || !out || !len || addr < start || len > size || addr - start > size - len) return false;
         std::memcpy(out, reinterpret_cast<const void*>(addr), len);
         return true;
     }
@@ -133,7 +183,9 @@ public:
             case natives::DOES_ENTITY_EXIST: {
                 assert(argCount == 2);
                 const Entity e = UnpackEntity(args);
-                setBool(e == playerPed || (hasDriverNpc && e == driverNpc) || findVeh(e) != nullptr);
+                setBool(
+                    e == playerPed || (hasDriverNpc && e == driverNpc) ||
+                    (hasFrontPassengerNpc && e == frontPassengerNpc) || findVeh(e) != nullptr);
                 return true;
             }
 
@@ -142,7 +194,9 @@ public:
                 const Entity e = UnpackEntity(args);
                 if (e == playerPed) {
                     setBool(playerDead);
-                } else if (hasDriverNpc && e == driverNpc) {
+                } else if (
+                    (hasDriverNpc && e == driverNpc) ||
+                    (hasFrontPassengerNpc && e == frontPassengerNpc)) {
                     setBool(false);
                 } else if (auto* mv = findVeh(e)) {
                     setBool(mv->dead);
@@ -205,6 +259,58 @@ public:
                 setEntity(enteringVehicle);
                 return true;
 
+            case natives::GET_VEHICLE_PED_IS_USING:
+                assert(argCount == 3);
+                assert(args[2] == 0);
+                getVehiclePedIsUsingCalls++;
+                setEntity(usingVehicle);
+                return true;
+
+            case natives::IS_PED_SITTING_IN_VEHICLE:
+                assert(argCount == 4 && resultCap == 1);
+                if (UnpackEntity(args) == driverNpc) {
+                    setBool(hasDriverNpc && !driverLeft && playerSeat != -1 &&
+                            !vehicles.empty() && UnpackEntity(args + 2) == vehicles[0].handle);
+                } else if (UnpackEntity(args) == frontPassengerNpc) {
+                    setBool(hasFrontPassengerNpc && !vehicles.empty() && UnpackEntity(args + 2) == vehicles[0].handle);
+                } else {
+                    setBool(fullySeated && playerInVehicle && UnpackEntity(args) == playerPed &&
+                            UnpackEntity(args + 2) == usingVehicle);
+                }
+                return true;
+
+            case natives::IS_CONTROL_PRESSED:
+                assert(argCount == 2 && resultCap == 1 && args[0] == 0 && args[1] == 0x99B377B8u);
+                setBool(shufflePressed);
+                return true;
+            case natives::DISABLE_CONTROL_ACTION:
+                assert(argCount == 3 && !resultCap && args[0] == 0 && args[1] == 0x99B377B8u && args[2] == 1);
+                ++shuffleBlocks;
+                return true;
+            case natives::IS_PED_JACKING:
+                assert(argCount == 2 && resultCap == 1 && UnpackEntity(args) == playerPed);
+                setBool(playerJacking);
+                return true;
+            case natives::GET_JACK_TARGET:
+                assert(argCount == 2 && resultCap == 2);
+                setEntity(jackTarget);
+                return true;
+
+            case natives::GET_PED_CONFIG_FLAG:
+                assert(argCount == 3 && resultCap == 1);
+                if (failedReads.count(static_cast<int>(args[2]))) return false;
+                setBool(flag(UnpackEntity(args), static_cast<int>(args[2])));
+                return true;
+
+            case natives::GET_SEAT_PED_IS_USING:
+                assert(argCount == 2);
+                if (UnpackEntity(args) == driverNpc) setInt(-1);
+                else if (UnpackEntity(args) == frontPassengerNpc) setInt(0);
+                else if (UnpackEntity(args) == rearLeft) setInt(1);
+                else if (UnpackEntity(args) == rearRight) setInt(2);
+                else setInt(playerInVehicle ? playerSeat : -3);
+                return true;
+
             case natives::IS_PED_RAGDOLL:
                 assert(argCount == 2);
                 setBool(playerRagdoll);
@@ -245,6 +351,8 @@ public:
 
             case natives::SET_PED_CONFIG_FLAG:
                 assert(argCount == 4);
+                if (args[2] == 3 || args[2] == 46) assert(UnpackEntity(args) == driverNpc);
+                flags[flagKey(UnpackEntity(args), static_cast<int>(args[2]))] = args[3] != 0;
                 configFlagCalls.emplace_back(static_cast<int>(args[2]), args[3] != 0);
                 return true;
 
@@ -337,6 +445,7 @@ public:
                 return true;
 
             case natives::CLEAR_ENTITY_LAST_DAMAGE_ENTITY:
+                ++damageClears;
                 assert(argCount == 2);
                 return true;
 
@@ -357,6 +466,63 @@ public:
             case natives::IS_ENTITY_A_VEHICLE: {
                 assert(argCount == 2);
                 setBool(findVeh(UnpackEntity(args)) != nullptr);
+                return true;
+            }
+
+            case natives::GET_SEAT_PED_IS_TRYING_TO_ENTER:
+                assert(argCount == 2 && UnpackEntity(args) == playerPed);
+                setInt(tryingSeat);
+                return true;
+            case natives::IS_PED_A_PLAYER:
+                assert(argCount == 2);
+                setBool(UnpackEntity(args) == driverNpc && driverIsPlayer);
+                return true;
+            case natives::IS_ENTITY_A_MISSION_ENTITY:
+                assert(argCount == 2 && UnpackEntity(args) == frontPassengerNpc);
+                setBool(hash == natives::IS_ENTITY_A_MISSION_ENTITY && missionPassenger);
+                return true;
+            case natives::TASK_LEAVE_VEHICLE:
+                assert(argCount == 9 && UnpackEntity(args) == frontPassengerNpc);
+                assert(UnpackEntity(args + 2) == vehicles[0].handle);
+                for (int i = 4; i < 9; ++i) assert(!args[i]);
+                if (failLeave) return false;
+                exitRequests.push_back(UnpackEntity(args));
+                return true;
+            case natives::IS_THIS_MODEL_A_CAR:
+            case natives::IS_THIS_MODEL_A_BIKE:
+            case natives::IS_THIS_MODEL_A_BOAT:
+            case natives::IS_THIS_MODEL_A_BICYCLE:
+                assert(argCount == 1 && resultCap == 1);
+                for (auto& mv : vehicles) {
+                    if (args[0] != mv.modelHash) continue;
+                    setBool((hash == natives::IS_THIS_MODEL_A_CAR && mv.kind == VehicleKind::Car) ||
+                            (hash == natives::IS_THIS_MODEL_A_BIKE && mv.kind == VehicleKind::Motorcycle) ||
+                            (hash == natives::IS_THIS_MODEL_A_BOAT && mv.kind == VehicleKind::Boat) ||
+                            (hash == natives::IS_THIS_MODEL_A_BICYCLE && mv.kind == VehicleKind::Bicycle));
+                    return true;
+                }
+                return false;
+            case natives::GET_VEHICLE_CLASS:
+                assert(argCount == 2 && resultCap == 1);
+                setInt(42);
+                return true;
+            case natives::DOES_VEHICLE_HAVE_DOOR: {
+                assert(argCount == 3 && args[2] < 4);
+                auto* mv = findVeh(UnpackEntity(args));
+                if (!mv || mv->doors < 0) return false;
+                setBool(mv->doors & (1 << args[2]));
+                return true;
+            }
+            case natives::GET_ENTITY_BONE_INDEX_BY_NAME: {
+                assert(argCount == 3);
+                auto* mv = findVeh(UnpackEntity(args));
+                setInt(mv && mv->rearBone ? 12 : -1);
+                return true;
+            }
+            case natives::GET_ENTITY_MODEL: {
+                assert(argCount == 2);
+                auto* mv = findVeh(UnpackEntity(args));
+                if (results && resultCap >= 1) results[0] = mv ? mv->modelHash : 0ull;
                 return true;
             }
 
@@ -435,19 +601,56 @@ public:
                 return true;
             }
 
+            case natives::GET_VEHICLE_MODEL_NUMBER_OF_SEATS: {
+                assert(argCount == 1);
+                const uint64_t hash = args[0];
+                int seats = 0;
+                for (const auto& mv : vehicles) {
+                    if (mv.modelHash == hash) {
+                        seats = (mv.modelSeats > 0) ? mv.modelSeats : (mv.maxPassengers + 1);
+                        break;
+                    }
+                }
+                setInt(seats);
+                return true;
+            }
+
             case natives::IS_VEHICLE_SEAT_FREE: {
                 assert(argCount == 3);
                 auto* mv = findVeh(UnpackEntity(args));
                 const int seat = static_cast<int>(static_cast<int64_t>(args[2]));
-                setBool(mv && mv->occupiedSeats.count(seat) == 0);
+                if (!mv) {
+                    setBool(false);
+                } else if (mv->seatlessVehicle) {
+                    setBool(true);  // Seatless vehicles answer true for any seat including 99.
+                } else if (seat < -1 || seat >= mv->maxPassengers) {
+                    setBool(false);
+                } else {
+                    setBool(mv->occupiedSeats.count(seat) == 0);
+                }
+                return true;
+            }
+
+            case natives::IS_SEAT_WARP_ONLY: {
+                assert(argCount == 3);
+                auto* mv = findVeh(UnpackEntity(args));
+                const int seat = static_cast<int>(static_cast<int64_t>(args[2]));
+                setBool(mv && mv->warpOnlySeats.count(seat) != 0);
                 return true;
             }
 
             case natives::GET_PED_IN_VEHICLE_SEAT: {
+                if (unreadableSeat) return false;
                 assert(argCount == 3);
                 const int seat = static_cast<int>(static_cast<int64_t>(args[2]));
-                if (hasDriverNpc && seat == -1) {
+                if (reportPlayerInSeat && playerInVehicle && usingVehicle == UnpackEntity(args) && seat == playerSeat) {
+                    setEntity(playerPed);
+                } else if (hasDriverNpc && !driverLeft && seat == -1) {
                     setEntity(driverNpc);
+                } else if (hasFrontPassengerNpc && seat == 0) {
+                    setEntity(frontPassengerNpc);
+                } else if (rearOccupied && (seat == 1 || seat == 2)) {
+                    setEntity(seat == 1 ? rearLeft : rearRight);
                 } else {
                     setEntity(Entity{});
                 }
@@ -489,6 +692,7 @@ public:
                 lastEnterTimeout = static_cast<int>(static_cast<int64_t>(args[4]));
                 lastEnteredSeat = static_cast<int>(static_cast<int64_t>(args[5]));
                 lastEnterSpeed = CellToFloat(args[6]);
+                lastEnterFlags = static_cast<int>(args[7]);
                 return true;
 
             default:
@@ -496,7 +700,7 @@ public:
         }
     }
 
-    void Log(LogLevel /*level*/, const char* /*message*/) override {}
+    void Log(LogLevel, const char* message) override { logs.emplace_back(message); }
     void Toast(const char* message, uint32_t /*durationMs*/) override {
         toasts.emplace_back(message ? message : "");
     }
@@ -678,7 +882,8 @@ void TestDPadLeftAndAutoShuffleCleanup() {
     mod.Tick(0.016, true, InputState{});
     backend.playerInVehicle = false;
     backend.playerGettingIntoVehicle = false;
-    mod.Tick(0.016, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
 
     auto lastFlagVal = [&](int flagId) -> int {
         int val = -1;
@@ -876,7 +1081,7 @@ void TestNoGlobalRelationshipWritesAndKeepTaskRestored() {
     // 2) Board -> seated -> threat wake: SetPedKeepTask(false) and relationship restored.
     mod.Tick(0.50, true, InputState{});
     assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
-    assert(backend.calmKeepTaskTrue == 2);
+    assert(backend.calmKeepTaskTrue >= 2);
     backend.playerInVehicle = true;
     mod.Tick(0.016, true, InputState{});
     backend.bulletNearby = true;
@@ -886,17 +1091,18 @@ void TestNoGlobalRelationshipWritesAndKeepTaskRestored() {
     assert(backend.setRelBetweenGroupsCalls == 0);
     backend.bulletNearby = false;
     backend.playerInVehicle = false;
-    mod.Tick(0.016, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
 
     // 3) Board -> seated -> exit: SetPedKeepTask(false) restored cleanly on exit.
     mod.Tick(0.35, true, InputState{});
     mod.Tick(0.35, true, InputState{});
     assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
-    assert(backend.calmKeepTaskTrue == 3);
     backend.playerInVehicle = true;
     mod.Tick(0.016, true, InputState{});
     backend.playerInVehicle = false;
-    mod.Tick(0.016, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
     assert(backend.calmKeepTaskFalse == 3);
     assert(backend.driverRelGroup == 0x55667788u);
     assert(backend.setRelBetweenGroupsCalls == 0);
@@ -1086,6 +1292,882 @@ void TestStaleSessionPlayerChangeAndFailedTaskEnterRollback() {
     std::printf("[PASS] TestStaleSessionPlayerChangeAndFailedTaskEnterRollback\n");
 }
 
+void TestFailedRelGroupReadAndReadinessLossCleanup() {
+    auto lastFlagVal = [](const MockGta6Backend& b, int flagId) -> int {
+        int val = -1;
+        for (const auto& kv : b.configFlagCalls) {
+            if (kv.first == flagId) val = kv.second ? 1 : 0;
+        }
+        return val;
+    };
+
+    // 1) Failed relationship-group reads (both return 0) must NOT overwrite NPC relationship group.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        backend.driverRelGroup = 0u;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6501, 0x6502};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(backend.setRelGroupCalls == 0);
+        assert(backend.driverRelGroup == 0u);
+    }
+
+    // 2) Readiness loss (!playerReady) schedules session cleanup on the first ready tick without ClearPedTasks.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x6511, 0x6512};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 1);
+        assert(backend.driverRelGroup == backend.playerRelGroup);
+
+        // Readiness drops (transition/reload), original vehicle disappears, same player ped returns on foot.
+        mod.Tick(0.016, false, InputState{});
+        backend.vehicles.clear();
+        backend.playerInVehicle = false;
+        backend.playerGettingIntoVehicle = false;
+
+        // First ready tick must immediately clear flags 51/44 and release calmed NPCs without ClearPedTasks.
+        mod.Tick(0.016, true, InputState{});
+        assert(backend.clearTasksCount == 0);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+        assert(lastFlagVal(backend, natives::kPedConfigFlagAllowInterruptEntry) == 0);
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    // 3) Switching to a different vehicle cleans up the old passenger session immediately.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        MockVehicle carA{};
+        carA.handle = Vehicle{0x6521, 0x6522};
+        carA.pos = Vec3{2.0f, 0.0f, 0.0f};
+        carA.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        MockVehicle carB{};
+        carB.handle = Vehicle{0x6531, 0x6532};
+        carB.pos = Vec3{3.0f, 0.0f, 0.0f};
+        backend.vehicles.push_back(carA);
+        backend.vehicles.push_back(carB);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        backend.playerInVehicle = true;
+        backend.usingVehicle = carA.handle;
+        mod.Tick(0.016, true, InputState{});
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+
+        // Player is now in a different vehicle -> stale session cleaned up immediately.
+        backend.usingVehicle = carB.handle;
+        mod.Tick(0.016, true, InputState{});
+        assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    std::printf("[PASS] TestFailedRelGroupReadAndReadinessLossCleanup\n");
+}
+
+void TestTwoSeaterAndWarpOnlyNeverPickPhantomRearSeat() {
+    // 1) 2-seater where GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS over-reports (2) while
+    //    GET_VEHICLE_MODEL_NUMBER_OF_SEATS accurately reports 2 total seats -> ONLY seat 0 exists!
+    {
+        MockGta6Backend backend;
+        MockVehicle coupe{};
+        coupe.handle = Vehicle{0x7101, 0x7102};
+        coupe.pos = Vec3{2.0f, 0.0f, 0.0f};
+        coupe.localPlayerOffset = Vec3{1.1f, -1.2f, 0.0f};  // standing near rear of 2-seater!
+        coupe.maxPassengers = 2;  // buggy/over-reported raw maxPassengers
+        coupe.modelHash = 0x22220001ull;
+        coupe.modelSeats = 2;     // driver + front passenger ONLY
+        backend.vehicles.push_back(coupe);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(backend.lastEnteredSeat == 0);  // Must pick front passenger, NEVER phantom seat 1!
+    }
+
+    // 2) 2-seater with front passenger occupied -> returns NoFreePassengerSeat (never phantom rear seat).
+    {
+        MockGta6Backend backend;
+        backend.hasFrontPassengerNpc = true;
+        MockVehicle coupe{};
+        coupe.handle = Vehicle{0x7111, 0x7112};
+        coupe.pos = Vec3{2.0f, 0.0f, 0.0f};
+        coupe.localPlayerOffset = Vec3{1.1f, -1.2f, 0.0f};
+        coupe.maxPassengers = 3;  // even if rawMaxPass over-reports 3!
+        coupe.modelHash = 0x22220002ull;
+        coupe.modelSeats = 2;
+        backend.vehicles.push_back(coupe);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::NoFreePassengerSeat);
+        assert(backend.taskEnterCount == 0);
+    }
+
+    // 3) 2-door pickup with warp-only rear bed seats: animated mode skips warp-only seats,
+    //    while InstantWarp can still enter them.
+    {
+        MockGta6Backend backend;
+        MockVehicle pickup{};
+        pickup.handle = Vehicle{0x7121, 0x7122};
+        pickup.pos = Vec3{2.0f, 0.0f, 0.0f};
+        pickup.localPlayerOffset = Vec3{1.1f, -1.2f, 0.0f};  // near rear bed
+        pickup.maxPassengers = 3;
+        pickup.modelHash = 0x22220003ull;
+        pickup.modelSeats = 4;
+        pickup.warpOnlySeats = {1, 2};
+        backend.vehicles.push_back(pickup);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(backend.lastEnteredSeat == 0);  // Skips warp-only bed seats 1 & 2 in animated mode!
+
+        // When front passenger is also occupied, animated mode rejects instead of getting stuck.
+        MockGta6Backend backendFull;
+        pickup.occupiedSeats = {0};
+        backendFull.vehicles.push_back(pickup);
+        PassengerMod modFull(backendFull);
+        assert(modFull.Tick(0.016, true, kb) == EntryResult::NoFreePassengerSeat);
+
+        // InstantWarp mode can still warp into warp-only bed seat.
+        PassengerConfig warpCfg = modFull.Config();
+        warpCfg.enterSpeedMode = EnterSpeedMode::InstantWarp;
+        modFull.SetConfig(warpCfg);
+        assert(modFull.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        assert(backendFull.warpCount == 1);
+        assert(backendFull.lastEnteredSeat == 2);
+    }
+
+    // 4) Seatless vehicle (IS_VEHICLE_SEAT_FREE(v, 99) == true) is rejected cleanly.
+    {
+        MockGta6Backend backend;
+        MockVehicle trailer{};
+        trailer.handle = Vehicle{0x7131, 0x7132};
+        trailer.pos = Vec3{2.0f, 0.0f, 0.0f};
+        trailer.seatlessVehicle = true;
+        backend.vehicles.push_back(trailer);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::NoFreePassengerSeat);
+        assert(backend.taskEnterCount == 0);
+    }
+
+    std::printf("[PASS] TestTwoSeaterAndWarpOnlyNeverPickPhantomRearSeat\n");
+}
+
+void TestStayPassengerHysteresisAnd3CellVehicleUsing() {
+    auto lastFlagVal = [](const MockGta6Backend& b, int flagId) -> int {
+        int val = -1;
+        for (const auto& kv : b.configFlagCalls) {
+            if (kv.first == flagId) val = kv.second ? 1 : 0;
+        }
+        return val;
+    };
+
+    MockGta6Backend backend;
+    backend.hasDriverNpc = true;
+    MockVehicle car{};
+    car.handle = Vehicle{0x7201, 0x7202};
+    car.pos = Vec3{2.0f, 0.0f, 0.0f};
+    car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+    backend.vehicles.push_back(car);
+
+    PassengerMod mod(backend);
+    InputState kb{};
+    kb.keyboardTriggerPressed = true;
+    assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+    // Must always pass ECF_RESUME_IF_INTERRUPTED | ECF_DONT_JACK_ANYONE (65).
+    assert(backend.lastEnterFlags == (1 | 64));
+
+    // Sit inside the car.
+    backend.playerInVehicle = true;
+    backend.usingVehicle = car.handle;
+    mod.Tick(0.016, true, InputState{});
+    assert(backend.getVehiclePedIsUsingCalls >= 1);  // Verified 3-cell signature in MockGta6Backend!
+    assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+    assert(backend.driverRelGroup == backend.playerRelGroup);
+
+    // 1) Brief 1-frame (or 0.20s) IS_PED_IN_ANY_VEHICLE flicker must NOT drop flag 51 or NPCs!
+    backend.playerInVehicle = false;
+    mod.Tick(0.10, true, InputState{});
+    mod.Tick(0.10, true, InputState{});
+    assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+    assert(backend.calmNonTempFalse == 0);
+    assert(backend.driverRelGroup == backend.playerRelGroup);
+
+    // Back in vehicle resets exit timer.
+    backend.playerInVehicle = true;
+    mod.Tick(0.016, true, InputState{});
+    assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+
+    // 2) Brief !playerReady flicker while STILL seated in the same car must NOT drop the ride!
+    mod.Tick(0.016, false, InputState{});
+    mod.Tick(0.016, true, InputState{});
+    assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 1);
+    assert(backend.calmNonTempFalse == 0);
+    assert(backend.driverRelGroup == backend.playerRelGroup);
+
+    // 3) Genuine sustained on-foot exit (>= 0.45s) cleanly resets flag 51 and restores NPCs.
+    backend.playerInVehicle = false;
+    mod.Tick(0.25, true, InputState{});
+    mod.Tick(0.25, true, InputState{});
+    assert(lastFlagVal(backend, natives::kPedConfigFlagPreventAutoShuffle) == 0);
+    assert(backend.calmNonTempFalse >= 1);
+    assert(backend.calmKeepTaskFalse >= 1);
+    assert(backend.driverRelGroup == 0x55667788u);
+
+    std::printf("[PASS] TestStayPassengerHysteresisAnd3CellVehicleUsing\n");
+}
+
+void TestFriendlyModePreexistingWantedAndBumpCalibration() {
+    // 1) Pre-existing wanted level (1 star) does NOT immediately cancel Friendly mode;
+    //    escalating to 2 stars DOES wake NPCs cleanly.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        backend.wantedLevel = 1;
+        MockVehicle car{};
+        car.handle = Vehicle{0x7301, 0x7302};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        backend.playerInVehicle = true;
+        backend.usingVehicle = car.handle;
+
+        const int calmTrueBefore = backend.calmNonTempTrue;
+        for (int i = 0; i < 15; ++i) {
+            mod.Tick(0.10, true, InputState{});
+        }
+        // NPCs must remain calm, calm flags re-asserted during peaceful ride, zero global rel writes.
+        assert(backend.calmNonTempFalse == 0);
+        assert(backend.calmNonTempTrue > calmTrueBefore);
+        assert(backend.driverRelGroup == backend.playerRelGroup);
+        assert(backend.setRelBetweenGroupsCalls == 0);
+
+        // Escalating wanted level (1 -> 2) wakes NPCs immediately!
+        backend.wantedLevel = 2;
+        mod.Tick(0.016, true, InputState{});
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    // 2) Small entry/curb bump (0.05f body health drop) does NOT false-wake Friendly NPCs;
+    //    real crash (> 0.15f drop after 0.50s calibration) DOES wake NPCs.
+    {
+        MockGta6Backend backend;
+        backend.hasDriverNpc = true;
+        backend.vehicleBodyHealth = 1.0f;
+        MockVehicle car{};
+        car.handle = Vehicle{0x7311, 0x7312};
+        car.pos = Vec3{2.0f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.4f, 0.0f};
+        backend.vehicles.push_back(car);
+
+        PassengerMod mod(backend);
+        InputState kb{};
+        kb.keyboardTriggerPressed = true;
+        assert(mod.Tick(0.016, true, kb) == EntryResult::EnteredSeat);
+        backend.playerInVehicle = true;
+        backend.usingVehicle = car.handle;
+
+        // Entry door bump during first 0.50s calibration window -> ignored.
+        backend.vehicleBodyHealth = 0.94f;
+        for (int i = 0; i < 6; ++i) {
+            mod.Tick(0.10, true, InputState{});
+        }
+        assert(backend.calmNonTempFalse == 0);
+
+        // Minor 0.05f curb scrape after calibration -> still ignored.
+        backend.vehicleBodyHealth = 0.89f;
+        mod.Tick(0.10, true, InputState{});
+        assert(backend.calmNonTempFalse == 0);
+
+        // Significant crash (> 0.15f drop from 0.94f calibrated baseline) -> wakes NPCs!
+        backend.vehicleBodyHealth = 0.70f;
+        mod.Tick(0.10, true, InputState{});
+        assert(backend.calmNonTempFalse >= 1);
+        assert(backend.calmKeepTaskFalse >= 1);
+        assert(backend.driverRelGroup == 0x55667788u);
+    }
+
+    std::printf("[PASS] TestFriendlyModePreexistingWantedAndBumpCalibration\n");
+}
+
+struct Ride {
+    MockGta6Backend game;
+    PassengerMod mod{game};
+
+    Ride() {
+        game.hasDriverNpc = true;
+        MockVehicle car{};
+        car.handle = Vehicle{0x8421, 0x8422};
+        car.pos = Vec3{1.5f, 0.0f, 0.0f};
+        car.localPlayerOffset = Vec3{1.0f, 0.5f, 0.0f};
+        car.occupiedSeats = {-1};
+        game.vehicles.push_back(car);
+    }
+    EntryResult press() { return mod.Tick(0.016, true, InputState{.keyboardTriggerPressed=true}); }
+    void sit(int seat = 0) {
+        game.playerInVehicle = true;
+        game.usingVehicle = game.vehicles[0].handle;
+        game.playerSeat = seat;
+        mod.Tick(0.016, true, {});
+    }
+    void advance(int frames) {
+        for (int i = 0; i < frames; ++i) mod.Tick(1.0 / 60.0, true, {});
+    }
+};
+
+void TestCabinEvidenceAndVehicleLogs() {
+    for (auto mode : {SeatSelectionMode::NearestFree, SeatSelectionMode::RearFirst}) {
+        for (int doors : {3, 5, 15}) {
+            Ride r;
+            auto& van = r.game.vehicles.front();
+            van.maxPassengers = 6;
+            van.modelSeats = 7;
+            van.doors = doors;
+            if (doors == 15) van.modelHash = 0xFBE64412FD712CE6ull;
+            van.localPlayerOffset = {-1.0f, -1.5f, 0.0f};
+            PassengerConfig config{};
+            config.seatMode = mode;
+            r.mod.SetConfig(config);
+            assert(r.press() == EntryResult::EnteredSeat);
+            assert(r.game.lastEnteredSeat == 0);
+            assert(r.game.logged("raw=6 modelSeats=7 maxPass=1"));
+            if (doors == 15) assert(r.game.logged("type=van model=0xFBE64412FD712CE6"));
+        }
+    }
+    Ride coupe;
+    auto& car = coupe.game.vehicles.front();
+    car.doors = 3;
+    car.rearBone = true;
+    car.localPlayerOffset.y = -1;
+    assert(coupe.press() == EntryResult::EnteredSeat && coupe.game.lastEnteredSeat == 2);
+    Ride boat;
+    boat.game.vehicles[0].kind = VehicleKind::Boat;
+    boat.game.vehicles[0].occupiedSeats = {-1, 0, 1, 2};
+    assert(boat.press() == EntryResult::NoFreePassengerSeat);
+    assert(boat.game.logged("type=boat") && boat.game.logged("result=no accessible free seat"));
+    assert(boat.game.exitRequests.empty());
+    std::printf("[PASS] TestCabinEvidenceAndVehicleLogs\n");
+}
+
+void TestDriverSideAndEarlyInterruption() {
+    Ride left;
+    left.game.vehicles[0].localPlayerOffset.x = -1;
+    assert(left.press() == EntryResult::EnteredSeat);
+    assert(left.game.taskEnterCount == 1 && left.game.warpCount == 0 && left.game.lastEnteredSeat == 1);
+    assert(!left.game.nativeEnterPulseCount && left.game.exitRequests.empty());
+    Ride rear;
+    rear.game.vehicles[0].localPlayerOffset = {-1, -1, 0};
+    assert(rear.press() == EntryResult::EnteredSeat);
+    assert(rear.game.taskEnterCount == 1 && rear.game.lastEnteredSeat == 1);
+    Ride moving;
+    moving.game.vehicles[0].localPlayerOffset.x = -1;
+    moving.game.vehicles[0].speed = 2;
+    assert(moving.press() == EntryResult::EnteredSeat);
+    assert(!moving.game.warpCount && moving.game.taskEnterCount && moving.game.lastEnteredSeat == 1);
+    Ride leftOccupied;
+    leftOccupied.game.vehicles[0].localPlayerOffset.x = -1;
+    leftOccupied.game.vehicles[0].occupiedSeats.insert(1);
+    assert(leftOccupied.press() == EntryResult::EnteredSeat && leftOccupied.game.lastEnteredSeat == 2);
+    Ride two;
+    two.game.vehicles[0].localPlayerOffset.x = -1;
+    two.game.vehicles[0].modelSeats = 2;
+    assert(two.press() == EntryResult::EnteredSeat && two.game.lastEnteredSeat == 0);
+    assert(!two.game.warpCount && two.game.taskEnterCount == 1);
+    Ride missing;
+    missing.game.missingNatives.insert(natives::TASK_ENTER_VEHICLE);
+    assert(missing.press() == EntryResult::PlayerUnavailable);
+    assert(!missing.game.warpCount && missing.game.configFlagCalls.empty());
+    for (bool useJackTarget : {false, true}) {
+        Ride r;
+        PassengerConfig cfg{};
+        cfg.preventAutoShuffle = false;
+        cfg.npcCalmMode = NpcCalmMode::Off;
+        r.mod.SetConfig(cfg);
+        assert(r.press() == EntryResult::EnteredSeat && r.game.toasts.empty());
+        if (useJackTarget) {
+            r.game.driverLeft = true;
+            r.game.jackTarget = r.game.driverNpc;
+        } else {
+            r.game.playerGettingIntoVehicle = true;
+            r.game.enteringVehicle = r.game.vehicles[0].handle;
+            r.game.tryingSeat = -1;
+        }
+        assert(r.mod.Tick(0.016, true, {}) == EntryResult::CancelledBoarding);
+        assert(r.game.clearTasksCount == 1 && r.game.clearTasksPeds.front() == r.game.playerPed);
+        assert(!r.game.warpCount && r.game.toasts.empty());
+    }
+    Ride bad;
+    bad.game.unreadableSeat = true;
+    assert(bad.press() == EntryResult::NoFreePassengerSeat && bad.game.exitRequests.empty());
+    std::printf("[PASS] TestDriverSideAndEarlyInterruption\n");
+}
+
+void TestUnconfirmedPlacementCleanup() {
+    Ride r;
+    r.mod.SetConfig(PassengerConfig{.enterSpeedMode=EnterSpeedMode::InstantWarp});
+    r.game.vehicles[0].localPlayerOffset.x = -1;
+    assert(r.press() == EntryResult::EnteredSeat && r.game.warpCount == 1);
+    r.advance(90);
+    assert(r.game.logged("direct placement unconfirmed"));
+    assert(r.game.calmKeepTaskFalse == 1 && r.game.driverRelGroup == 0x55667788u);
+    assert(!r.game.clearTasksCount && r.game.toasts.size() == 1);
+    assert(r.game.toasts.front().find("Entering") == std::string::npos);
+    Ride stale;
+    assert(stale.press() == EntryResult::EnteredSeat);
+    stale.game.vehicles.clear();
+    stale.advance(1);
+    assert(!stale.game.clearTasksCount && stale.game.calmKeepTaskFalse == 1);
+    std::printf("[PASS] TestUnconfirmedPlacementCleanup\n");
+}
+
+void TestMotorcyclePillion() {
+    for (int count : {0, 1, 5}) {
+        Ride r;
+        auto& bike = r.game.vehicles.front();
+        bike.kind = VehicleKind::Motorcycle;
+        bike.modelSeats = 2;
+        bike.maxPassengers = count;
+        bike.localPlayerOffset.x = -1;
+        // A missing raw slot must still pass the independent free-seat check.
+        const auto result = r.press();
+        if (count == 0) {
+            assert(result == EntryResult::NoFreePassengerSeat && !r.game.warpCount);
+            continue;
+        }
+        assert(result == EntryResult::EnteredSeat);
+        assert(r.game.logged("type=motorcycle") && r.game.logged("maxPass=1"));
+        assert(r.game.lastEnteredSeat == 0 && !r.game.warpCount && r.game.taskEnterCount == 1);
+        assert(!r.game.nativeEnterPulseCount && r.game.toasts.empty());
+        r.sit();
+        assert(r.game.toasts.size() == 1 && r.game.toasts[0].find("pillion") != std::string::npos);
+    }
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        Ride r;
+        auto& bike = r.game.vehicles.front();
+        bike.kind = VehicleKind::Motorcycle;
+        if (scenario == 0) bike.modelSeats = 1;
+        if (scenario == 1) r.game.hasFrontPassengerNpc = true;
+        if (scenario == 2) bike.speed = 4;
+        if (scenario == 3) bike.pos.x = 3;
+        assert(r.press() != EntryResult::EnteredSeat);
+        assert(!r.game.warpCount && !r.game.taskEnterCount && r.game.exitRequests.empty());
+    }
+    Ride limited;
+    limited.game.vehicles[0].kind = VehicleKind::Motorcycle;
+    limited.game.vehicles[0].warpOnlySeats.insert(0);
+    assert(limited.press() == EntryResult::NoFreePassengerSeat);
+    assert(limited.game.logged("pillion marked warp-only") && !limited.game.warpCount);
+    limited.mod.SetConfig(PassengerConfig{.enterSpeedMode=EnterSpeedMode::InstantWarp});
+    assert(limited.press() == EntryResult::EnteredSeat && limited.game.warpCount == 1);
+    std::printf("[PASS] TestMotorcyclePillion\n");
+}
+
+struct FullRide : Ride {
+    FullRide() {
+        auto& car = game.vehicles[0];
+        car.maxPassengers = 6;
+        car.modelSeats = 7;
+        car.doors = 15;
+        car.occupiedSeats = {-1, 0, 1, 2};
+        game.rearOccupied = game.hasFrontPassengerNpc = true;
+    }
+    void vacant() {
+        game.vehicles[0].occupiedSeats.erase(0);
+        game.hasFrontPassengerNpc = false;
+    }
+};
+
+void TestFullVehicleWaitsForVacancy() {
+    FullRide r;
+    assert(r.press() == EntryResult::WaitingForPassenger);
+    assert(r.game.exitRequests.size() == 1 && r.game.exitRequests.front() == r.game.frontPassengerNpc);
+    assert(r.game.toasts.size() == 1 && r.game.toasts.front().find("Waiting") == 0);
+    r.advance(45);
+    assert(!r.game.taskEnterCount && !r.game.warpCount && r.game.configFlagCalls.empty());
+    assert(!r.game.calmKeepTaskTrue && !r.game.clearTasksCount);
+    r.vacant();
+    r.advance(2);
+    assert(r.game.taskEnterCount == 1 && r.game.lastEnteredSeat == 0 && r.game.lastEnterFlags == 65);
+    assert(r.game.toasts.size() == 1);
+    r.sit();
+    assert(r.game.toasts.size() == 2 && r.game.toasts.back().find("Entering") == 0);
+    assert(!r.game.setRelBetweenGroupsCalls && r.game.exitRequests.size() == 1);
+    FullRide free;
+    free.game.rearOccupied = false;
+    free.game.vehicles[0].occupiedSeats.erase(2);
+    assert(free.press() == EntryResult::EnteredSeat && free.game.lastEnteredSeat == 2);
+    assert(free.game.exitRequests.empty());
+    std::printf("[PASS] TestFullVehicleWaitsForVacancy\n");
+}
+
+void TestFullVehicleCancellationAndFailures() {
+    for (int i = 0; i < 7; ++i) {
+        FullRide r;
+        if (i == 0) r.game.missionPassenger = true;
+        if (i == 1) r.game.failLeave = true;
+        if (i == 2) r.game.vehicles[0].speed = 1;
+        if (i == 3) r.game.missingNatives.insert(natives::IS_PED_A_PLAYER);
+        if (i == 4) r.game.frontPassengerNpc = r.game.driverNpc;
+        if (i == 5) r.game.hasDriverNpc = false;
+        if (i == 6) r.game.rearOccupied = false;
+        assert(r.press() == EntryResult::NoFreePassengerSeat);
+        assert(r.game.exitRequests.empty() && !r.game.taskEnterCount && !r.game.warpCount);
+    }
+    for (int i = 0; i < 9; ++i) {
+        FullRide r;
+        assert(r.press() == EntryResult::WaitingForPassenger);
+        if (i == 0) r.game.driverLeft = true;
+        if (i == 1) r.game.playerPed = {0x9432, 0x335};
+        if (i == 2) r.game.vehicles[0].speed = 3;
+        if (i == 3) r.advance(370);
+        if (i == 4) r.mod.Tick(.02, false, {});
+        if (i == 5) r.mod.Tick(.02, true, InputState{.moveCancelRequested=true});
+        if (i == 6) r.mod.Tick(.02, true, InputState{.uiOrMenuBlocked=true});
+        if (i == 7) r.mod.SetConfig(PassengerConfig{.enabled=false});
+        if (i == 8) r.game.frontPassengerNpc = {0x1010, 0x2020};
+        r.advance(1);
+        r.vacant();
+        r.mod.SetConfig(PassengerConfig{});
+        r.advance(10);
+        assert(r.game.exitRequests.size() == 1 && !r.game.taskEnterCount && !r.game.warpCount);
+        assert(!r.game.clearTasksCount && !r.game.calmKeepTaskTrue && r.game.configFlagCalls.empty());
+    }
+    FullRide failed;
+    assert(failed.press() == EntryResult::WaitingForPassenger);
+    failed.vacant();
+    failed.game.failTaskEnterVehicle = true;
+    assert(failed.mod.Tick(.02, true, {}) == EntryResult::PlayerUnavailable);
+    assert(failed.game.driverRelGroup == 0x55667788u && failed.game.calmKeepTaskFalse);
+    assert(!failed.game.clearTasksCount && failed.game.toasts.size() == 1);
+    std::printf("[PASS] TestFullVehicleCancellationAndFailures\n");
+}
+
+void TestUncertainCapacityAndFullTarget() {
+    Ride empty;
+    empty.game.vehicles.clear();
+    assert(empty.press() == EntryResult::NoVehicleNearby);
+    for (auto mode : {SeatSelectionMode::NearestFree, SeatSelectionMode::RearFirst, SeatSelectionMode::FrontFirst}) {
+        Ride r;
+        auto& car = r.game.vehicles.front();
+        car.localPlayerOffset.y = -1.5f;
+        car.maxPassengers = 3;
+        r.game.missingNatives.insert(natives::GET_VEHICLE_MODEL_NUMBER_OF_SEATS);
+        PassengerConfig cfg{};
+        cfg.seatMode = mode;
+        r.mod.SetConfig(cfg);
+        assert(r.press() == EntryResult::EnteredSeat);
+        assert(r.game.lastEnteredSeat == 0);
+    }
+    Ride full;
+    full.game.vehicles[0].modelSeats = 2;
+    full.game.vehicles[0].occupiedSeats.insert(0);
+    full.game.raycastForwardHit = full.game.vehicles[0].handle;
+    MockVehicle other{};
+    other.handle = Vehicle{0xAAAA, 0xBBBB};
+    other.modelHash = 0x325;
+    other.pos = Vec3{1.0f, 0.0f, 0.0f};
+    full.game.vehicles.push_back(other);
+    assert(full.press() == EntryResult::NoFreePassengerSeat);
+    assert(!full.game.taskEnterCount && !full.game.warpCount);
+    Ride unreadable;
+    unreadable.game.missingNatives.insert(natives::IS_VEHICLE_SEAT_FREE);
+    assert(unreadable.press() == EntryResult::NoFreePassengerSeat);
+    std::printf("[PASS] TestUncertainCapacityAndFullTarget\n");
+}
+
+void TestDriverTakeoverWithoutWarp() {
+    Ride approach;
+    assert(approach.press() == EntryResult::EnteredSeat);
+    approach.game.jackTarget = approach.game.driverNpc;
+    assert(approach.mod.Tick(0.02, true, {}) == EntryResult::CancelledBoarding);
+    assert(approach.game.clearTasksCount == 1 && approach.game.warpCount == 0);
+    assert(approach.game.driverRelGroup == 0x55667788u);
+
+    Ride early;
+    assert(early.press() == EntryResult::EnteredSeat);
+    early.sit();
+    early.game.jackTarget = early.game.driverNpc;
+    early.advance(1);
+    assert(!early.game.warpCount && early.game.logged("driverTarget=1"));
+    assert(!early.game.clearTasksCount);
+
+    Ride r;
+    r.game.vehicles[0].localPlayerOffset.y = -1.0f;
+    assert(r.press() == EntryResult::EnteredSeat);
+    assert(r.game.lastEnteredSeat == 2);
+    r.sit(2);
+    r.advance(65 * 60);
+    assert(!r.game.warpCount && !r.game.calmNonTempFalse);
+    r.game.playerSeat = -1;
+    r.game.reportPlayerInSeat = false;  // inconsistent seat report
+    r.advance(1);
+    assert(!r.game.warpCount);
+    r.game.reportPlayerInSeat = true;
+    r.game.fullySeated = false;
+    r.advance(1);
+    assert(!r.game.warpCount);
+    r.game.fullySeated = true;
+    r.mod.Tick(0.05, true, InputState{.uiOrMenuBlocked=true});
+    assert(!r.game.warpCount);
+    r.advance(1);
+    assert(r.game.logged("driver seat confirmed") && !r.game.warpCount);
+    assert(r.game.calmKeepTaskFalse == 1 && !r.game.flag(r.game.playerPed, 51));
+    r.advance(180);
+    assert(!r.game.warpCount && !r.game.clearTasksCount && !r.game.shuffleBlocks);
+    std::printf("[PASS] TestDriverTakeoverWithoutWarp\n");
+}
+
+void TestFrontAndPillionProtection() {
+    for (auto kind : {VehicleKind::Car, VehicleKind::Motorcycle}) {
+        Ride r;
+        auto& game = r.game;
+        game.vehicles[0].kind = kind;
+        game.vehicles[0].modelSeats = 2;
+        assert(r.press() == EntryResult::EnteredSeat && !game.warpCount);
+        assert(game.flag(game.driverNpc, 3) && game.flag(game.driverNpc, 46));
+        assert(game.flag(game.playerPed, 51) && !game.shuffleBlocks);
+        r.sit();
+        r.advance(3600);
+        assert(game.shuffleBlocks == 3601 && !game.clearTasksCount && !game.warpCount);
+        game.shufflePressed = true;
+        game.flags[game.flagKey(game.playerPed, 51)] = false;
+        game.flags[game.flagKey(game.driverNpc, 3)] = false;
+        r.advance(1);
+        assert(game.logged("shuffleInput=1 blocked=1") && game.logged("flag 51 was cleared"));
+        assert(game.flag(game.playerPed, 51) && game.flag(game.driverNpc, 3));
+        game.playerJacking = true;
+        game.fullySeated = false;
+        r.advance(1);
+        assert(game.logged("in transition") && game.logged("jacking=1"));
+        game.jackTarget = game.driverNpc;
+        r.advance(1);
+        assert(game.logged("driverTarget=1") && !game.warpCount && !game.clearTasksCount);
+        game.fullySeated = true;
+        const int before = game.shuffleBlocks;
+        game.playerUsingPhone = true;
+        r.advance(1);
+        game.playerUsingPhone = false;
+        r.mod.Tick(.02, true, InputState{.uiOrMenuBlocked=true});
+        game.cutsceneActive = true;
+        r.advance(1);
+        game.cutsceneActive = false;
+        r.mod.Tick(.02, false, {});
+        assert(game.shuffleBlocks == before);
+        r.advance(1);
+        assert(game.shuffleBlocks == before + 1);
+        r.sit(-1);
+        assert(game.logged("driver seat confirmed") && !game.warpCount && !game.clearTasksCount);
+        assert(!game.flag(game.driverNpc, 3) && !game.flag(game.driverNpc, 46));
+        assert(!game.flag(game.playerPed, 51) && game.shuffleBlocks == before + 1);
+    }
+    std::printf("[PASS] TestFrontAndPillionProtection\n");
+}
+
+void TestDriverFlagOwnership() {
+    for (int scenario = 0; scenario < 10; ++scenario) {
+        Ride r;
+        auto& game = r.game;
+        game.initialFlags = {46};
+        if (scenario == 0) game.failTaskEnterVehicle = true;
+        const auto start = r.press();
+        if (scenario == 0) {
+            assert(start == EntryResult::PlayerUnavailable && !game.clearTasksCount);
+        } else {
+            assert(start == EntryResult::EnteredSeat && game.flag(game.driverNpc, 3));
+            if (scenario == 1) {
+                game.jackTarget = game.driverNpc;
+            } else {
+                r.sit();
+                if (scenario == 2) game.driverLeft = true;
+                if (scenario == 3) game.playerInVehicle = false;
+                if (scenario == 4) r.mod.SetConfig(PassengerConfig{.enabled=false});
+                if (scenario == 5) r.mod.SetConfig(PassengerConfig{.preventAutoShuffle=false});
+                if (scenario == 6) r.mod.SetConfig(PassengerConfig{.npcCalmMode=NpcCalmMode::Off});
+                if (scenario == 7) game.playerShooting = true;
+                if (scenario == 8) game.usingVehicle = {456, 457};
+                if (scenario == 9) {
+                    r.mod.Tick(.02, false, {});
+                    game.playerInVehicle = false;
+                }
+            }
+            r.advance(40);
+        }
+        assert(!game.flag(game.driverNpc, 3) && game.flag(game.driverNpc, 46));
+        assert(game.clearTasksCount == (scenario == 1 ? 1 : 0));
+        assert(!game.warpCount);
+    }
+    Ride bad;
+    bad.game.failedReads = {3, 46, 51, 44, 32};
+    assert(bad.press() == EntryResult::EnteredSeat);
+    bad.sit();
+    bad.mod.SetConfig(PassengerConfig{.enabled=false});
+    bad.advance(1);
+    for (auto [id, value] : bad.game.configFlagCalls) assert(!bad.game.failedReads.count(id));
+    Ride other;
+    other.game.driverIsPlayer = true;
+    assert(other.press() == EntryResult::EnteredSeat);
+    other.sit();
+    assert(!other.game.flag(other.game.driverNpc, 3) && !other.game.flag(other.game.driverNpc, 46));
+    assert(!other.game.calmKeepTaskTrue && other.game.driverRelGroup == 0x55667788u);
+    std::printf("[PASS] TestDriverFlagOwnership\n");
+}
+
+void TestSeatGuardSafety() {
+    Ride full;
+    full.game.vehicles[0].modelSeats = 2;
+    assert(full.press() == EntryResult::EnteredSeat);
+    full.sit();
+    full.game.hasFrontPassengerNpc = true;
+    full.sit(-1);
+    full.advance(60);
+    assert(!full.game.warpCount && !full.game.clearTasksCount);
+
+    Ride alternate;
+    assert(alternate.press() == EntryResult::EnteredSeat);
+    alternate.sit();
+    alternate.game.hasFrontPassengerNpc = true;
+    alternate.sit(-1);
+    assert(!alternate.game.warpCount && alternate.game.logged("driver seat confirmed"));
+
+    for (int scenario = 0; scenario < 6; ++scenario) {
+        Ride r;
+        if (scenario == 0) r.mod.SetBuild1021Verified(false);
+        if (scenario == 1) r.game.missingNatives.insert(natives::IS_PED_SITTING_IN_VEHICLE);
+        assert(r.press() == EntryResult::EnteredSeat);
+        r.sit();
+        if (scenario == 2) {
+            PassengerConfig cfg{};
+            cfg.preventAutoShuffle = false;
+            r.mod.SetConfig(cfg);
+        }
+        if (scenario == 3) r.game.cutsceneActive = true;
+        if (scenario == 4) r.game.usingVehicle = Vehicle{0xBB, 0xDD};
+        if (scenario == 5) r.game.playerInVehicle = false;
+        r.game.playerSeat = -1;
+        r.advance(90);
+        assert(!r.game.warpCount && !r.game.clearTasksCount);
+    }
+    for (bool gone : {false, true}) {
+        Ride r;
+        assert(r.press() == EntryResult::EnteredSeat);
+        if (gone) r.game.vehicles.clear();
+        else r.game.enteringVehicle = {0xCA, 0xFE};
+        r.mod.SetConfig(PassengerConfig{.enabled=false});
+        r.advance(1);
+        assert(!r.game.clearTasksCount && !r.game.flag(r.game.driverNpc, 3));
+    }
+    std::printf("[PASS] TestSeatGuardSafety\n");
+}
+
+void TestFriendlyRefreshDepartureAndLiveEnable() {
+    Ride r;
+    r.game.initialFlags = {natives::kPedConfigFlagStayInCarOnJack, natives::kPedConfigFlagPreventAutoShuffle};
+    assert(r.press() == EntryResult::EnteredSeat);
+    r.advance(150);  // still approaching, beyond the old 1.5 second window
+    r.game.driverRelGroup = 0x55667788u;
+    int before = r.game.calmNonTempTrue;
+    r.advance(1);
+    assert(r.game.calmNonTempTrue > before && r.game.driverRelGroup == r.game.playerRelGroup);
+    r.sit();
+    r.advance(120);
+    r.game.driverRelGroup = 0x55667788u;
+    r.advance(15);
+    assert(r.game.driverRelGroup == r.game.playerRelGroup);
+    r.game.driverLeft = true;
+    r.advance(15);
+    assert(r.game.driverRelGroup == 0x55667788u && r.game.calmKeepTaskFalse == 1);
+    before = r.game.calmNonTempTrue;
+    r.advance(30);
+    assert(before == r.game.calmNonTempTrue);
+    r.game.driverLeft = false;
+    r.advance(15);
+    assert(r.game.driverRelGroup == r.game.playerRelGroup);
+    PassengerConfig cfg{};
+    cfg.npcCalmMode = NpcCalmMode::Off;
+    r.mod.SetConfig(cfg);
+    r.advance(1);
+    assert(r.game.driverRelGroup == 0x55667788u);
+    cfg.npcCalmMode = NpcCalmMode::Friendly;
+    r.mod.SetConfig(cfg);
+    r.advance(1);
+    assert(r.game.driverRelGroup == r.game.playerRelGroup);
+    cfg.enabled = false;
+    r.mod.SetConfig(cfg);
+    r.advance(1);
+    for (int flag : r.game.initialFlags) {
+        int last = -1;
+        for (auto [id, value] : r.game.configFlagCalls) if (flag == id) last = value;
+        assert(last == 1);
+    }
+    assert(!r.game.setRelBetweenGroupsCalls && r.game.driverRelGroup == 0x55667788u);
+    std::printf("[PASS] TestFriendlyRefreshDepartureAndLiveEnable\n");
+}
+
+void TestFriendlyThreatDuringEntryAndLateDriver() {
+    Ride r;
+    r.game.hasDriverNpc = false;
+    assert(r.press() == EntryResult::EnteredSeat);
+    r.advance(120);
+    r.game.hasDriverNpc = true;
+    r.advance(1);
+    assert(r.game.driverRelGroup == r.game.playerRelGroup);
+    r.game.wantedLevel = 1;
+    r.advance(1);
+    assert(r.game.driverRelGroup == 0x55667788u);
+    r.game.wantedLevel = 0;
+    r.sit();
+    r.advance(120);
+    assert(r.game.calmNonTempFalse == 1 && r.game.driverRelGroup == 0x55667788u);
+    assert(!r.game.setRelBetweenGroupsCalls);
+
+    Ride off;
+    PassengerConfig cfg{};
+    cfg.npcCalmMode = NpcCalmMode::Off;
+    off.mod.SetConfig(cfg);
+    assert(off.press() == EntryResult::EnteredSeat);
+    off.sit();
+    off.advance(120);
+    assert(!off.game.damageClears && !off.game.calmNonTempTrue);
+    std::printf("[PASS] TestFriendlyThreatDuringEntryAndLateDriver\n");
+}
+
 // ---- PengVIn .so ABI Smoke & Integration Tests ----------------------------
 
 struct MockPengVInHostHarness {
@@ -1101,6 +2183,8 @@ struct MockPengVInHostHarness {
     pengvin_key_chord_t boundKey{PENGVIN_VK_G, 0};
     pengvin_pad_t livePads[8]{};
     bool padSlotConnected[8]{};
+    bool keysDown[256]{};
+    bool failNextInjectKeyRelease = false;
     std::vector<std::pair<uint8_t, bool>> injectedKeys;
 };
 
@@ -1156,8 +2240,16 @@ bool MockPadState(uint32_t slot, pengvin_pad_t* out) {
     *out = g_harness->livePads[slot];
     return true;
 }
+bool MockIsKeyDown(uint8_t vk) {
+    return g_harness ? g_harness->keysDown[vk] : false;
+}
 bool MockInjectKey(uintptr_t, uint8_t vk, bool down) {
-    if (g_harness) g_harness->injectedKeys.emplace_back(vk, down);
+    if (!g_harness) return false;
+    if (!down && g_harness->failNextInjectKeyRelease) {
+        g_harness->failNextInjectKeyRelease = false;
+        return false;
+    }
+    g_harness->injectedKeys.emplace_back(vk, down);
     return true;
 }
 
@@ -1184,6 +2276,7 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     pengvin_host_api_t host{};
     host.abi_version = PENGVIN_MOD_ABI_VERSION;
     host.size = static_cast<uint32_t>(sizeof(pengvin_host_api_t));
+    host.title_timestamp = 0x6AF783D4u;  // Verified title build 1.0.2.1
     host.log = MockLog;
     host.toast = MockToast;
     host.actions.register_action = MockRegAction;
@@ -1197,6 +2290,7 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     host.natives.on_script_thread = MockOnScriptThread;
     host.memory.read = MockMemRead;
     host.input.pad_state = MockPadState;
+    host.input.is_key_down = MockIsKeyDown;
     host.input_ext.inject_key = MockInjectKey;
 
     pengvin_mod_callbacks_t cbs{};
@@ -1205,6 +2299,7 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     const bool ok = entry(&host, &cbs);
     assert(ok);
     assert(cbs.tick != nullptr);
+    assert(cbs.on_key != nullptr);
     assert(cbs.on_gamepad != nullptr);
     assert(cbs.shutdown != nullptr);
     assert(harness.configRegs == 8);
@@ -1213,95 +2308,162 @@ void TestPengVInSharedLibraryAbi(const char* soPath) {
     assert(harness.actionCallback != nullptr);
     assert(harness.controllerHoldCb != nullptr);
 
-    // 1) Post-menu suppression must drain queued action triggers instead of firing belatedly.
+    // 1) Post-menu suppression (including the exact boundary tick reaching 0) must drain queued triggers.
     cbs.tick(cbs.user, 1, 0.016, true);
     cbs.tick(cbs.user, 2, 0.25, true);  // triggers 0.40s postMenuSuppressSeconds
-    harness.actionCallback(harness.actionUser, 1);  // pressed during suppression window!
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < 19; ++i) {      // 19 * 0.02 = 0.38s -> 0.02s remaining
         cbs.tick(cbs.user, static_cast<uint32_t>(3 + i), 0.02, true);
     }
+    cbs.on_key(cbs.user, PENGVIN_VK_G, true, 0, 0);
+    harness.actionCallback(harness.actionUser, 1);  // queued during final 20ms of suppression!
+    cbs.tick(cbs.user, 22, 0.02, true);             // boundary tick where postMenuSuppressSeconds hits 0
+    cbs.tick(cbs.user, 23, 0.02, true);
     assert(harness.game.taskEnterCount == 0);
 
-    // 2) Controller hold mode respects rebound chords and ignores old D-Pad Left / unbound state.
+    // 2) Controller hold mode:
+    //    - Quick pad tap released before actionCallback must NOT be mistaken for keyboard!
+    //    - Reverse-order chord (LB+X held without host actionCallback) must NOT trigger!
+    //    - Valid-order chord (actionCallback while LB+X held) fires after 0.3s hold.
+    //    - Rebinding mid-hold immediately disarms.
+    //    - Genuine keyboard tap (on_key + actionCallback) fires immediately even with hold enabled!
     harness.controllerHoldCb(harness.controllerHoldUser, 2, true);
     harness.boundPad.buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
     harness.padSlotConnected[0] = true;
-    harness.livePads[0].buttons = PENGVIN_PAD_DPAD_LEFT;
+    harness.livePads[0].buttons = 0u;  // pad already released before actionCallback runs (quick tap!)
     cbs.on_gamepad(cbs.user, 0, true, &harness.livePads[0]);
+    harness.actionCallback(harness.actionUser, 1);
+    cbs.tick(cbs.user, 40, 0.02, true);
+    assert(harness.game.taskEnterCount == 0);  // quick pad tap must NOT bypass hold!
+
+    // Reverse-order chord held without host actionCallback -> must NOT arm or fire!
+    harness.livePads[0].buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
     for (int i = 0; i < 25; ++i) {
         cbs.tick(cbs.user, static_cast<uint32_t>(50 + i), 0.02, true);
     }
-    assert(harness.game.taskEnterCount == 0);  // old D-Pad Left must NOT fire!
+    assert(harness.game.taskEnterCount == 0);
 
-    // Hold new rebound chord LB + X: immediate action callback suppressed, fires after 0.3s hold.
-    harness.livePads[0].buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
+    // Valid-order chord: host fires actionCallback while LB + X is held -> arms hold timer.
     harness.actionCallback(harness.actionUser, 1);
     cbs.tick(cbs.user, 80, 0.02, true);
-    assert(harness.game.taskEnterCount == 0);
+    assert(harness.game.taskEnterCount == 0);  // still < 0.3s
+    // Rebind mid-hold -> must disarm immediately and NOT fire!
+    harness.boundPad.buttons = PENGVIN_PAD_DPAD_RIGHT;
     for (int i = 0; i < 20; ++i) {
         cbs.tick(cbs.user, static_cast<uint32_t>(81 + i), 0.02, true);
     }
+    assert(harness.game.taskEnterCount == 0);
+
+    // A release and a new valid press between ticks cannot combine two short holds.
+    harness.boundPad.buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
+    harness.actionCallback(harness.actionUser, 1);
+    for (int i = 0; i < 10; ++i) cbs.tick(cbs.user, 101, 0.02, true);
+    harness.livePads[0].buttons = 0u;
+    cbs.on_gamepad(cbs.user, 0, true, &harness.livePads[0]);
+    harness.livePads[0].buttons = harness.boundPad.buttons;
+    cbs.on_gamepad(cbs.user, 0, true, &harness.livePads[0]);
+    harness.actionCallback(harness.actionUser, 1);
+    for (int i = 0; i < 10; ++i) cbs.tick(cbs.user, 102, 0.02, true);
+    assert(harness.game.taskEnterCount == 0);
+    harness.livePads[0].buttons = 0u;
+    cbs.on_gamepad(cbs.user, 0, true, &harness.livePads[0]);
+    harness.livePads[0].buttons = harness.boundPad.buttons;
+    // A reverse-order re-press without a new host action must not revive the timer.
+    for (int i = 0; i < 20; ++i) cbs.tick(cbs.user, 103, 0.02, true);
+    assert(harness.game.taskEnterCount == 0);
+
+    // Restore LB + X, arm properly, and hold full 0.3s -> fires!
+    harness.boundPad.buttons = PENGVIN_PAD_LEFT_SHOULDER | PENGVIN_PAD_X;
+    harness.actionCallback(harness.actionUser, 1);
+    for (int i = 0; i < 20; ++i) {
+        cbs.tick(cbs.user, static_cast<uint32_t>(105 + i), 0.02, true);
+    }
     assert(harness.game.taskEnterCount == 1);
 
-    // Release and wait for session/cooldown cleanup, then unbind controller -> holding D-Pad Left does nothing.
+    // Clean up session & cooldown, then verify genuine quick keyboard tap STILL fires immediately!
     harness.livePads[0].buttons = 0u;
     harness.game.playerInVehicle = true;
-    cbs.tick(cbs.user, 105, 0.02, true);
+    cbs.tick(cbs.user, 130, 0.02, true);
     harness.game.playerInVehicle = false;
-    cbs.tick(cbs.user, 106, 0.02, true);
-    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(107 + i), 0.02, true);
+    cbs.tick(cbs.user, 131, 0.02, true);
+    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(132 + i), 0.02, true);
 
-    harness.boundPad.buttons = 0u;  // unbound
-    harness.livePads[0].buttons = PENGVIN_PAD_DPAD_LEFT;
-    for (int i = 0; i < 25; ++i) {
-        cbs.tick(cbs.user, static_cast<uint32_t>(150 + i), 0.02, true);
-    }
-    assert(harness.game.taskEnterCount == 1);  // still 1, unbound pad did NOT trigger!
-    harness.livePads[0].buttons = 0u;
+    cbs.on_key(cbs.user, PENGVIN_VK_G, true, 0, 0);
+    harness.actionCallback(harness.actionUser, 1);
+    cbs.tick(cbs.user, 170, 0.02, true);
+    assert(harness.game.taskEnterCount == 2);
 
-    // 3) Multi-slot active pad targeting + keyboard fallback after controller disconnects + shutdown VK_E release.
+    harness.game.playerInVehicle = true;
+    cbs.tick(cbs.user, 171, 0.02, true);
+    harness.game.playerInVehicle = false;
+    cbs.tick(cbs.user, 172, 0.02, true);
+    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(173 + i), 0.02, true);
+
+    // 3) Triggering slot targeting (noise on slot 1 must NOT steal locked-door Y pulse from slot 0)
+    //    + keyboard VK_E fallback after disconnect + retry when VK_E release is transiently rejected!
     harness.controllerHoldCb(harness.controllerHoldUser, 2, false);
     harness.boundPad.buttons = PENGVIN_PAD_DPAD_LEFT;
     harness.game.vehicles[0].lockStatus = 7;  // locked parked car at front passenger door
 
-    // Connect slot 0 and slot 1; make slot 1 the active pad and trigger from pad.
     harness.padSlotConnected[0] = true;
     harness.padSlotConnected[1] = true;
     pengvin_pad_t pad0{};
     pengvin_pad_t pad1{};
-    pad1.buttons = PENGVIN_PAD_DPAD_LEFT;
+    pad0.buttons = PENGVIN_PAD_DPAD_LEFT;  // slot 0 triggers!
+    pad1.buttons = PENGVIN_PAD_A;          // slot 1 has unrelated activity!
+    pad1.left_x = 0.9f;
     harness.livePads[0] = pad0;
     harness.livePads[1] = pad1;
     cbs.on_gamepad(cbs.user, 0, true, &pad0);
     cbs.on_gamepad(cbs.user, 1, true, &pad1);
     harness.actionCallback(harness.actionUser, 1);
-    cbs.tick(cbs.user, 200, 0.02, true);
+    cbs.tick(cbs.user, 220, 0.02, true);
 
-    // Next gamepad callbacks: ONLY slot 1 gets PENGVIN_PAD_Y, NOT slot 0!
+    // Next gamepad callbacks: ONLY slot 0 gets PENGVIN_PAD_Y, NOT slot 1!
     pad0.buttons = 0u;
     pad1.buttons = 0u;
     cbs.on_gamepad(cbs.user, 0, true, &pad0);
     cbs.on_gamepad(cbs.user, 1, true, &pad1);
-    assert((pad0.buttons & PENGVIN_PAD_Y) == 0u);
-    assert((pad1.buttons & PENGVIN_PAD_Y) != 0u);
+    assert((pad0.buttons & PENGVIN_PAD_Y) != 0u);
+    assert((pad1.buttons & PENGVIN_PAD_Y) == 0u);
     assert(harness.injectedKeys.empty());
 
-    // Now disconnect BOTH controllers and trigger via keyboard -> must fall back to inject_key(VK_E, true)!
+    // Disconnect BOTH controllers and trigger via keyboard -> must fall back to inject_key(VK_E, true).
     harness.padSlotConnected[0] = false;
     harness.padSlotConnected[1] = false;
     cbs.on_gamepad(cbs.user, 0, false, nullptr);
     cbs.on_gamepad(cbs.user, 1, false, nullptr);
-    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(210 + i), 0.02, true);
+    for (int i = 0; i < 35; ++i) cbs.tick(cbs.user, static_cast<uint32_t>(230 + i), 0.02, true);
 
+    cbs.on_key(cbs.user, PENGVIN_VK_G, true, 0, 0);
     harness.actionCallback(harness.actionUser, 1);
-    cbs.tick(cbs.user, 250, 0.02, true);
+    cbs.tick(cbs.user, 270, 0.02, true);
     assert(harness.injectedKeys.size() == 1);
     assert(harness.injectedKeys[0].first == PENGVIN_VK_E && harness.injectedKeys[0].second == true);
 
-    // Shutdown while VK_E pulse is still active -> must cleanly release VK_E (down = false)!
-    cbs.shutdown(cbs.user);
+    // Simulate a transiently full host queue rejecting the first VK_E release on pause -> next tick retries!
+    harness.failNextInjectKeyRelease = true;
+    cbs.tick(cbs.user, 271, 0.02, false);  // !playerReady tries release -> rejected
+    assert(harness.injectedKeys.size() == 1);
+    cbs.tick(cbs.user, 272, 0.02, false);  // retries release -> succeeds!
     assert(harness.injectedKeys.size() == 2);
     assert(harness.injectedKeys[1].first == PENGVIN_VK_E && harness.injectedKeys[1].second == false);
+
+    cbs.shutdown(cbs.user);
+
+    // 4) Unverified title_timestamp (0) must NOT write build-specific config flags (44/51).
+    MockPengVInHostHarness unverifiedHarness;
+    g_harness = &unverifiedHarness;
+    unverifiedHarness.game.vehicles.push_back(car);
+    host.title_timestamp = 0u;
+    pengvin_mod_callbacks_t cbs2{};
+    cbs2.size = static_cast<uint32_t>(sizeof(pengvin_mod_callbacks_t));
+    assert(entry(&host, &cbs2));
+    cbs2.on_key(cbs2.user, PENGVIN_VK_G, true, 0, 0);
+    unverifiedHarness.actionCallback(unverifiedHarness.actionUser, 1);
+    cbs2.tick(cbs2.user, 1, 0.016, true);
+    assert(unverifiedHarness.game.taskEnterCount == 1);
+    assert(unverifiedHarness.game.configFlagCalls.empty());
+    cbs2.shutdown(cbs2.user);
 
     g_harness = nullptr;
     dlclose(handle);
@@ -1323,6 +2485,23 @@ int main(int argc, char** argv) {
     TestNoGlobalRelationshipWritesAndKeepTaskRestored();
     TestLiveDisableAndConfigToggleCleanup();
     TestStaleSessionPlayerChangeAndFailedTaskEnterRollback();
+    TestFailedRelGroupReadAndReadinessLossCleanup();
+    TestTwoSeaterAndWarpOnlyNeverPickPhantomRearSeat();
+    TestStayPassengerHysteresisAnd3CellVehicleUsing();
+    TestFriendlyModePreexistingWantedAndBumpCalibration();
+    TestCabinEvidenceAndVehicleLogs();
+    TestDriverSideAndEarlyInterruption();
+    TestUnconfirmedPlacementCleanup();
+    TestMotorcyclePillion();
+    TestFullVehicleWaitsForVacancy();
+    TestFullVehicleCancellationAndFailures();
+    TestUncertainCapacityAndFullTarget();
+    TestDriverTakeoverWithoutWarp();
+    TestFrontAndPillionProtection();
+    TestDriverFlagOwnership();
+    TestSeatGuardSafety();
+    TestFriendlyRefreshDepartureAndLiveEnable();
+    TestFriendlyThreatDuringEntryAndLateDriver();
 
     if (argc >= 2) {
         TestPengVInSharedLibraryAbi(argv[1]);

@@ -10,11 +10,23 @@
 
 namespace be_passenger {
 
+enum class VehicleKind { Unknown, Car, Motorcycle, Bicycle, Quad, Boat, Helicopter, Plane, Train, Van, Bus };
+
+struct VehicleLayout {
+    uint64_t model = 0;
+    VehicleKind kind = VehicleKind::Unknown;
+    int raw = -1;
+    int seats = -1;
+    int limit = 0;
+    int doors = -1;
+};
+
 struct VehicleCandidate {
+    VehicleLayout layout{};
+    bool needsExit = false;
     Vehicle handle{};
     float distance = 0.0f;
     float speed = 0.0f;
-    int maxPassengers = 0;
     int lockStatus = 0;
     int chosenSeat = -2;
     bool playerOnPassengerSide = false;
@@ -33,6 +45,7 @@ struct NativeCapabilities {
     bool getOffsetFromEntity = false;
     bool isEntityDead = false;
     bool isEntityAVehicle = false;
+    bool getEntityModel = false;
     bool hasBeenDamagedByPed = false;
     bool hasBeenDamagedByVehicle = false;
     bool clearLastDamage = false;
@@ -40,6 +53,7 @@ struct NativeCapabilities {
     bool isPedInAnyVehicle = false;
     bool isPedGettingIntoVehicle = false;
     bool getVehiclePedIsEntering = false;
+    bool getVehiclePedIsUsing = false;
     bool getPedNearbyVehicles = false;
     bool isPedRagdoll = false;
     bool isPedShooting = false;
@@ -52,6 +66,12 @@ struct NativeCapabilities {
     bool isScreenFadedOut = false;
     bool isLoadingScreenActive = false;
     bool isCutsceneActive = false;
+    bool getJackTarget = false;
+    bool isPedJacking = false;
+    bool disableControlAction = false;
+    bool isControlPressed = false;
+    bool getPedConfigFlag = false;
+    bool isPedSittingInVehicle = false;
     bool setPedConfigFlag = false;
     bool setPedCombatAttributes = false;
     bool setBlockingNonTempEvents = false;
@@ -66,8 +86,11 @@ struct NativeCapabilities {
     bool getVehicleBodyHealth = false;
     bool getClosestVehicle = false;
     bool getMaxPassengers = false;
+    bool getVehicleModelSeats = false;
     bool isSeatFree = false;
+    bool isSeatWarpOnly = false;
     bool getPedInSeat = false;
+    bool getSeatPedIsUsing = false;
     bool getDoorLockStatus = false;
     bool setDoorsLocked = false;
     bool setDoorsLockedForAll = false;
@@ -111,16 +134,29 @@ private:
         Ped ped{};
         uint32_t originalRelGroup = 0;
         bool relGroupChanged = false;
+        std::optional<bool> preventJack;
+        std::optional<bool> preventDragged;
+        std::optional<bool> stayOnJack;
+        bool present = false;
     };
 
     void ProbeNativesOnce();
     bool EvaluateInputTriggers(double dtSeconds, const InputState& input, bool& outAllowOverride);
-    void MaintainPassengerSeatState(Ped playerPed);
+    void MaintainPassengerSeatState(double dtSeconds, Ped playerPed);
     bool UpdateActiveBoarding(double dtSeconds, Ped playerPed, const InputState& input);
     void CancelActiveBoarding(Ped playerPed, const char* reason);
     void CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoarding, const char* reason);
     void ClearPlayerFlags(Ped ped, bool clearShuffle, bool clearInterrupt);
     void CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPassengers);
+    void UpdateOccupants(double dtSeconds, Ped playerPed);
+    void GuardPassengerSeat(Ped playerPed);
+    void ProtectDriver(Ped driver);
+    void ReleaseDriver();
+    void ApplyFlag(Ped ped, int id, std::optional<bool>& original);
+    void RestoreFlag(Ped ped, int id, const std::optional<bool>& original);
+    bool IsJackingDriver(Ped playerPed, Vehicle veh) const;
+    std::optional<bool> GetPedConfigFlag(Ped p, int flagId) const;
+    bool IsPedSittingInVehicle(Ped p, Vehicle v) const;
     bool DetectWorldThreatForFriendlyNpcs(Ped playerPed, const char*& outReason) const;
     void RestoreSingleNpc(const CalmedNpc& entry);
     void RestoreNpcWorldReactions(const char* reason);
@@ -136,9 +172,18 @@ private:
     int FindFreePassengerSeat(
         Vehicle veh,
         int maxPassengers,
-        const Vec3& playerPos) const;
+        const Vec3& playerPos,
+        bool allowWarpOnly = false) const;
 
-    bool IsSeatAvailable(Vehicle veh, int seatIndex) const;
+    VehicleLayout InspectVehicle(Vehicle veh) const;
+    void LogVehicle(Vehicle veh, const VehicleLayout& layout, const char* reason, int seat = -2) const;
+    bool CanRequestExit(const VehicleCandidate& target, Ped player, Ped& passenger) const;
+    EntryResult UpdatePassengerExit(double dt, Ped player, const InputState& input);
+    EntryResult StartBoarding(Ped playerPed, const VehicleCandidate& target, bool wasGettingIn);
+    bool ReadSeat(Vehicle veh, int seat, Ped& occupant) const;
+    bool IsTargetingDriver(Ped player, Vehicle veh) const;
+    void NotifyBoarding();
+    bool IsSeatAvailable(Vehicle veh, int seatIndex, bool allowWarpOnly = false) const;
     bool IsPlayerEligible(Ped ped, bool allowGettingIntoVehicle, EntryResult& outReason) const;
 
     // Typed native wrappers using 1.0.2.1 64-bit VM cells.
@@ -149,6 +194,7 @@ private:
     bool DoesEntityExist(Entity e) const;
     bool IsEntityDead(Entity e) const;
     bool IsEntityAVehicle(Entity e) const;
+    uint64_t GetEntityModel(Entity e) const;
     bool HasEntityBeenDamagedByPed(Entity e) const;
     bool HasEntityBeenDamagedByVehicle(Entity e) const;
     void ClearEntityLastDamage(Entity e) const;
@@ -160,6 +206,7 @@ private:
     bool IsPedInAnyVehicle(Ped p) const;
     bool IsPedGettingIntoVehicle(Ped p) const;
     Vehicle GetVehiclePedIsEntering(Ped p) const;
+    Vehicle GetVehiclePedIsUsing(Ped p) const;
     bool ScanNearbyVehiclesManaged(Ped p, std::vector<Vehicle>& out) const;
     Vehicle RaycastVehicle(const Vec3& from, const Vec3& to, Ped ignorePed) const;
     bool IsPedRagdoll(Ped p) const;
@@ -174,7 +221,7 @@ private:
     bool IsScreenFadedOut() const;
     bool IsLoadingScreenActive() const;
     bool IsCutsceneActive() const;
-    void SetPedConfigFlag(Ped p, int flagId, bool value) const;
+    bool SetPedConfigFlag(Ped p, int flagId, bool value) const;
     void SetPedCombatAttributes(Ped p, int attrId, bool value) const;
     void SetBlockingOfNonTemporaryEvents(Ped p, bool value) const;
     void SetPedFleeAttributes(Ped p, int flags, bool value) const;
@@ -185,8 +232,11 @@ private:
     bool SetPedIntoVehicle(Ped p, Vehicle v, int seat) const;
     Vehicle GetClosestVehicle(const Vec3& pos, float radius, int flags) const;
     int GetMaxPassengers(Vehicle v) const;
+    int GetVehicleModelNumberOfSeats(uint64_t modelHash) const;
     bool IsSeatFree(Vehicle v, int seat) const;
+    bool IsSeatWarpOnly(Vehicle v, int seat) const;
     Ped GetPedInSeat(Vehicle v, int seat) const;
+    int GetSeatPedIsUsing(Ped p) const;
     int GetDoorLockStatus(Vehicle v) const;
     void SetDoorsLocked(Vehicle v, int lockStatus) const;
     void ClearPedTasks(Ped p) const;
@@ -206,21 +256,48 @@ private:
     double m_cooldownSeconds = 0.0;
 
     // Active boarding cancellation / runaway vehicle protection.
+    struct ExitRequest {
+        VehicleCandidate target;
+        Ped player;
+        Ped passenger;
+        Ped driver;
+        double elapsed = 0;
+    };
+    std::optional<ExitRequest> m_pendingExit;
+    Ped m_originalDriver{};
+    bool m_notifyPending = false;
+    bool m_sessionBike = false;
     bool m_boardingActive = false;
     Vehicle m_boardingVehicle{};
-    int m_boardingMaxPassengers = 0;
+    int m_sessionMaxPassengers = 0;
     double m_boardingElapsedSeconds = 0.0;
     float m_boardingStartDist = 0.0f;
 
     // Auto-shuffle protection & calm NPC tracking.
     bool m_passengerSessionActive = false;
-    bool m_shuffleFlagApplied = false;
-    bool m_interruptFlagApplied = false;
+    bool m_pendingReadinessCleanup = false;
+    bool m_wasSeatedInSession = false;
+    bool m_bodyHealthCalibrated = false;
+    int m_sessionSeat = -2;
+    Ped m_protectedDriver{};
+    std::optional<bool> m_dragOriginal;
+    std::optional<bool> m_jackerOriginal;
+    bool m_loggedSeat = false;
+    bool m_loggedShuffleReset = false;
+    bool m_loggedShuffleInput = false;
+    bool m_loggedJack = false;
+    bool m_loggedTarget = false;
+    std::optional<bool> m_shuffleOriginal;
+    std::optional<bool> m_interruptOriginal;
     double m_sessionGraceSeconds = 0.0;
+    double m_seatedElapsedSeconds = 0.0;
+    double m_exitConfirmSeconds = 0.0;
+    int m_sessionInitialWantedLevel = 0;
     Ped m_sessionPlayerPed{};
     Vehicle m_sessionVehicle{};
     float m_sessionVehInitialBodyHealth = 1.0f;
-    bool m_npcWorldReactionsBlocked = false;
+    bool m_threatReleased = false;
+    double m_occupantRefresh = 0.0;
     std::vector<CalmedNpc> m_calmedNpcs;
 };
 

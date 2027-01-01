@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BePassenger VERSION 1.0.9 LANGUAGES CXX)
+project(BePassenger VERSION 1.0.13 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ if(UNIX AND NOT APPLE)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
     )
-    target_compile_options(be_passenger PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(be_passenger PRIVATE -Wall -Wextra -Wpedantic -fno-math-errno)
     target_link_options(be_passenger PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/pengvin/exports.map)
 
     add_executable(test_passenger_core

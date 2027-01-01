@@ -50,6 +50,7 @@ struct InputState {
     bool padDpadLeftDown = false;         // Controller D-Pad Left currently held
     bool padYDown = false;                // Xbox Y / PlayStation Triangle currently held
     bool padLbDown = false;               // Xbox LB / PlayStation L1 currently held
+    bool newControllerHold = false;  // Fresh host edge, even if a release fell between ticks.
     bool moveCancelRequested = false;     // Left stick pushed or WASD/ZQSD/B/Space pressed (cancels boarding)
     bool uiOrMenuBlocked = false;         // Host detected pause menu, map, phone, or mod menu open
 };
@@ -65,6 +66,7 @@ enum class EntryResult : uint8_t {
     VehicleTooFast = 7,
     BlockedByUi = 8,
     CancelledBoarding = 9,
+    WaitingForPassenger = 10,
 };
 
 }  // namespace be_passenger

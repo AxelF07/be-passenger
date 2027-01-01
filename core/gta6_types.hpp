@@ -6,6 +6,8 @@
 
 namespace be_passenger {
 
+inline constexpr uint32_t kBuild1021Timestamp = 0x6AF783D4u;
+
 #pragma pack(push, 1)
 struct Entity {
     uint64_t a = 0;
@@ -97,6 +99,7 @@ constexpr uint64_t GET_ENTITY_FORWARD_VECTOR = 0xA44F6468DBED263Full;
 constexpr uint64_t GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS = 0xD3651963B68394E5ull;
 constexpr uint64_t IS_ENTITY_DEAD = 0x18AFB44582A4E077ull;
 constexpr uint64_t IS_ENTITY_A_VEHICLE = 0xA03313B33C26950Bull;
+constexpr uint64_t GET_ENTITY_MODEL = 0x6DEF2C9A2589560Cull;
 constexpr uint64_t HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED = 0xD2AD278166CB163Bull;
 constexpr uint64_t HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE = 0x219A3BDC96A283D9ull;
 constexpr uint64_t CLEAR_ENTITY_LAST_DAMAGE_ENTITY = 0xB23102F044E65382ull;
@@ -114,6 +117,12 @@ constexpr uint64_t IS_PED_SHOOTING = 0x32F80E5ECB9E97D7ull;
 constexpr uint64_t IS_PED_IN_COMBAT = 0x9959D871B7A60E03ull;
 constexpr uint64_t IS_PED_RUNNING_MOBILE_PHONE_TASK = 0x7D0DA88AD501AD08ull;
 constexpr uint64_t GET_PED_BLACKBOARD_BOOL = 0x67D296BAB670D188ull;
+constexpr uint64_t DISABLE_CONTROL_ACTION = 0xF863094301664992ull;
+constexpr uint64_t IS_CONTROL_PRESSED = 0x6A8DA5B50C5DE432ull;
+constexpr uint32_t kInputVehShuffle = 0x99B377B8u; // INPUT_VEH_SHUFFLE, hash (not ordinal)
+constexpr uint64_t IS_PED_JACKING = 0xE2049E25B51B006Eull;
+constexpr uint64_t GET_JACK_TARGET = 0x6042CBD2AB795862ull;
+constexpr uint64_t GET_PED_CONFIG_FLAG = 0x376D4AEC811ACEE7ull;
 constexpr uint64_t SET_PED_CONFIG_FLAG = 0x40BE3B9CE6EC01B3ull;
 constexpr uint64_t SET_PED_COMBAT_ATTRIBUTES = 0xF86A1FE660886B8Cull;
 constexpr uint64_t SET_BLOCKING_OF_NON_TEMPORARY_EVENTS = 0x9268240B607556B2ull;
@@ -140,9 +149,27 @@ constexpr uint64_t IS_CUTSCENE_ACTIVE = 0x5729033625EDA6F2ull;
 
 // VEHICLE
 constexpr uint64_t GET_CLOSEST_VEHICLE = 0xC9BAE7E4AD0BA2FCull;
+constexpr uint64_t GET_ENTITY_BONE_INDEX_BY_NAME = 0x3893EDB145357016ull;
+constexpr uint64_t DOES_VEHICLE_HAVE_DOOR = 0x668E1BDBC2DA5019ull;
+constexpr uint64_t GET_VEHICLE_CLASS = 0xB9A1D69F41F0839Eull;
+constexpr uint64_t IS_THIS_MODEL_A_BICYCLE = 0xD7CA5AE9D45F5198ull;
+constexpr uint64_t IS_THIS_MODEL_A_BIKE = 0xDEDA33888CCE42E0ull;
+constexpr uint64_t IS_THIS_MODEL_A_QUADBIKE = 0xEAFCEB0E8164EABFull;
+constexpr uint64_t IS_THIS_MODEL_A_CAR = 0x53852E42645E00E9ull;
+constexpr uint64_t IS_THIS_MODEL_A_BOAT = 0xA48BC4EA86630383ull;
+constexpr uint64_t IS_THIS_MODEL_A_HELI = 0x6241EB3F464A92E9ull;
+constexpr uint64_t IS_THIS_MODEL_A_PLANE = 0x535078529427C5E3ull;
+constexpr uint64_t IS_THIS_MODEL_A_TRAIN = 0x3E120E8B03F73707ull;
+constexpr uint64_t GET_SEAT_PED_IS_TRYING_TO_ENTER = 0x29BE432D90B37A53ull;
+constexpr uint64_t IS_PED_A_PLAYER = 0x73934974EDACB3CBull;
+constexpr uint64_t IS_ENTITY_A_MISSION_ENTITY = 0xB24B442EEC7E6F09ull;
+constexpr uint64_t TASK_LEAVE_VEHICLE = 0x5B6F41FD2C24319Eull;
 constexpr uint64_t GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS = 0xEA19D1F9563AA0E3ull;
+constexpr uint64_t GET_VEHICLE_MODEL_NUMBER_OF_SEATS = 0x00C5E83C65A878C9ull;
 constexpr uint64_t IS_VEHICLE_SEAT_FREE = 0x355B131B1FAD3E4Eull;
+constexpr uint64_t IS_SEAT_WARP_ONLY = 0xB24186B0315E971Bull;
 constexpr uint64_t GET_PED_IN_VEHICLE_SEAT = 0x8F49AC9944BF22DDull;
+constexpr uint64_t GET_SEAT_PED_IS_USING = 0xDDD5FF1AB18934A8ull;
 constexpr uint64_t GET_VEHICLE_DOOR_LOCK_STATUS = 0xB0DB962C379802EBull;
 constexpr uint64_t SET_VEHICLE_DOORS_LOCKED = 0xF8A2AA2669087595ull;
 constexpr uint64_t SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS = 0x56B70723DC7E6882ull;
@@ -155,12 +182,16 @@ constexpr uint64_t GET_SHAPE_TEST_RESULT = 0xAEF704E212175383ull;
 constexpr uint64_t CLEAR_PED_TASKS = 0xE9500D321E10C3EDull;
 constexpr uint64_t TASK_ENTER_VEHICLE = 0xB92F63573DF1AF55ull;
 
-// GTA VI 1.0.2.1 ePedScriptConfigFlags (proven from game_scarlett_master.exe disassembly):
+// Title build 1.0.2.1 ped flags. See ragetools/vi-natives, enums/b930.json.
+// 3   (0x003) = PCF_DontAllowToBeDraggedOutOfVehicle
+// 46  (0x02E) = PCF_PedsJackingMeDontGetIn
 // 32  (0x020) = PCF_PreventPedFromReactingToBeingJacked
 // 44  (0x02C) = PCF_AllowPlayerToInterruptVehicleEntryExit
 // 51  (0x033) = PCF_PreventAutoShuffleToDriversSeat (was 184 in GTA V)
 // 140 (0x08C) = PCF_PreventDraggedOutOfCarThreatResponse
 // 215 (0x0D7) = PCF_StayInCarOnJack
+constexpr int kPedConfigFlagDontAllowDraggedOut = 3;
+constexpr int kPedConfigFlagJackerDoesntGetIn = 46;
 constexpr int kPedConfigFlagPreventJackReaction = 32;
 constexpr int kPedConfigFlagAllowInterruptEntry = 44;
 constexpr int kPedConfigFlagPreventAutoShuffle = 51;

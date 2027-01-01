@@ -1,22 +1,26 @@
 # Be Passenger — Native PengVIn Mod & ViceHook/VISE Plugin (`1.0.2.1`)
 
-Board **any nearby vehicle as a passenger** in single-player story mode (title build `1.0.2.1`) with the real door-opening animation.
+Board a nearby vehicle as a passenger in single-player story mode (title build `1.0.2.1`). The mod normally uses the door-opening animation.
 
-Built from a single shared C++20 core for two targets:
-- **PengVIn Native Linux (`.so` ABI v1)**: native integration in the PengVIn Launcher with live settings and rebindable hotkeys in **Pause → Settings → PengVIn → Mods**.
-- **ViceHook / VISE Windows (`.asi`)**: compatible with ViceHook and VISE (via the ViceHook compatibility bridge), configured through `BePassenger.ini`.
+Both editions share the same C++20 core.
+
+- **PengVIn** integrates with the launcher. Change settings and hotkeys in **Pause → Settings → PengVIn → Mods**.
+- **ViceHook and VISE** use the ViceHook plugin interface and read settings from `BePassenger.ini`.
 
 ---
 
 ## Features
 
-- **Any Vehicle**: parked cars, occupied NPC traffic, motorcycles, emergency vehicles, boats, helicopters, and planes — on locked parked front passenger doors, pulses native Enter so the title tries the handle and displays its built-in **Lockpick / Key Cloner / Smash Window** prompt while keeping you in the passenger seat.
-- **Friendly Vehicle NPCs**: configurable NPC behavior (*Friendly — Reacts to World* keeps occupants reliably calm while you ride peacefully and immediately restores their full AI if police, gunshots, explosions, weapon aiming, or crashes happen; *Ignore Everything*; or *Off*).
-- **Nearest Free Passenger Seat**: picks the closest free passenger seat based on which side and door you are standing next to (front passenger, rear-left, rear-right, or extra seats on vans/buses), with options for *Front First* or *Rear First*.
-- **Cancel Anytime**: move the left stick (or WASD/ZQSD/B/Space) to cancel boarding immediately — and automatically aborts if the vehicle drives away (never teleports you into a fleeing car).
-- **Menu & Phone Safe**: automatically pauses when the Pause Menu, Map, Settings, Shop Menu, Cutscenes, or Phone are open (with an optional 0.3s controller hold mode that respects custom rebinds).
-- **Stay in Passenger Seat**: prevents automatically shuffling across to the driver seat in empty vehicles (toggleable live).
-- **Adaptive Boarding Speed**: walks to close stationary vehicles and runs to farther or moving vehicles (with *Walk*, *Run*, and *Instant Warp* options).
+- **Seat selection** — With *Nearest Free Seat*, approach from the driver's side to try rear left, then rear right before the front passenger seat. Approach from the right to try the closest row first. *Front Passenger First* and *Rear Seats First* override the default. The mod checks capacity, doors and seat markers to filter out cargo positions.
+- **Animated boarding** — *Auto* walks to close stationary vehicles and runs to farther or moving vehicles. *Walk* and *Run* set a fixed pace. Only *Instant Warp* asks the title to place you directly into a seat. Seats marked as warp-only are skipped in animated modes.
+- **Driver protection** — Boarding stops if the player starts targeting the driver. *Stay in passenger seat* guards against automatic seat changes and blocks the shuffle control while seated in front or on the pillion. The mod also protects a calm NPC driver against being pulled out. Exit, aim and fire controls remain available. If the title still puts you in control, the passenger session ends without moving either character.
+- **Motorcycles** — For animated entry with a rider present, stand within 2.5 m of a stopped bike with a free pillion seat. Bikes with a single seat are excluded.
+- **Full cars** — Free seats take priority. In a stopped car or van with all supported seats occupied, the mod can ask a non-mission NPC in the front passenger seat to get out. It waits up to six seconds for a confirmed vacancy. Moving away cancels your entry. The passenger may still finish getting out.
+- **Locked doors** — On PengVIn, stand beside the front passenger door of a locked parked car to request the title’s **Lockpick / Key Cloner / Smash Window** prompt.
+- **NPC reactions** — *Friendly* keeps occupants calm until a threat such as gunfire, aiming, an explosion, damage or a wanted level increase. *Ignore Everything* maintains calm until exit. *Off* leaves NPC behavior alone, including driver protection.
+- **Cancellation** — Use the left stick, WASD, ZQSD, B or Space to cancel an approach. Boarding stops if the vehicle drives away. Menus and phone use suppress new requests.
+
+Unusual layouts may have fewer available seats. Use the title’s own boarding controls for public transit. Build-specific flags and the shuffle control guard require the host to report the exact title build timestamp.
 
 ---
 
@@ -25,7 +29,7 @@ Built from a single shared C++20 core for two targets:
 | Platform | Default Control | Notes |
 | :--- | :--- | :--- |
 | **Keyboard** | **`G`** (single press) | Rebindable in **Settings → PengVIn → Mods** or `BePassenger.ini`. May overlap with mods that bind `G` on foot in specific contexts (e.g. Real Florida Overhaul, Real Garages VI, Game DeVIce, Brutal Combat). |
-| **Controller (Xbox / PlayStation)** | **`D-Pad Left`** (single press) | Rebindable directly in **Pause → Settings → PengVIn → Mods → Controller Hotkeys** (optional 0.3s hold mode available). May overlap with mods that bind `D-Pad Left` on foot (e.g. ViceNet double-tap, Ofhorse, Better Crims, Non-Lethal Rounds weapon wheel). |
+| **Controller** | **`D-Pad Left`** (single press) | Rebindable directly in **Pause → Settings → PengVIn → Mods → Controller Hotkeys** (optional 0.3s hold mode available). May overlap with mods that bind `D-Pad Left` on foot (e.g. ViceNet double-tap, Ofhorse, Better Crims, Non-Lethal Rounds weapon wheel). |
 
 ---
 
@@ -46,7 +50,7 @@ Built from a single shared C++20 core for two targets:
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.9-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.9).
+1. Download `be-passenger-1.0.13-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.13).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -59,13 +63,19 @@ Built from a single shared C++20 core for two targets:
 
 ### 2. ViceHook / VISE (Windows)
 
-1. Download `be-passenger-1.0.9-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.9).
+1. Download `be-passenger-1.0.13-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.13).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll`.
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).
 3. Edit `BePassenger.ini` to customize `keyboard_key`, `gamepad_mode` (`dpad_left`, `hold_y`, `lb_y`, `disabled`), `controller_hold`, `hold_ms`, `seat_mode`, `npc_calm_mode`, `max_distance`, `enter_speed`, `prevent_shuffle`, or `show_toasts`.
 
 ---
+
+## Troubleshooting
+
+In PengVIn, check `mods/.pengvin/logs/be-passenger.log` for `Vehicle type=` after a boarding attempt. The entry includes the model ID, vehicle class, reported passenger and seat counts, effective limit, door mask, selected seat and decision. A negative door mask means the layout was unavailable or no door check was needed. Seat -2 means no seat was selected. A request can still be declined by the title.
+
+For a suspected takeover, check the following `Passenger` lines. They show elapsed time, the confirmed seat, whether the original driver is still present, shuffle input, whether the control was blocked, and jacking activity. Seat 0 is shared by the front passenger and pillion. A `driver seat confirmed` line requires both a matching seat index and a matching occupant. The log also reports a cleared player flag 51 before reapplying it.
 
 ## Building & Testing (Linux)
 

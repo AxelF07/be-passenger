@@ -356,6 +356,12 @@ void ScriptMain() {
 
     ViceHookBackend backend;
     PassengerMod mod(backend);
+    const HMODULE hook = GetModuleHandleA("ViceHook.dll");
+    const auto getVersion = hook ? ResolveExport<uint32_t (*)()>(hook, "getGameVersion") : nullptr;
+    mod.SetBuild1021Verified(getVersion && getVersion() == kBuild1021Timestamp);
+    if (!mod.IsBuild1021Verified()) {
+        backend.Log(LogLevel::Warn, "Be Passenger: unverified title timestamp, build-specific guards disabled");
+    }
 
     const PassengerConfig cfg = LoadConfigFromIni();
     g_configuredVk.store(cfg.keyboardVk, std::memory_order_release);
@@ -371,7 +377,7 @@ void ScriptMain() {
     std::snprintf(
         bootMsg,
         sizeof(bootMsg),
-        "Be Passenger v1.0.9 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
+        "Be Passenger v1.0.13 initialized (VK=0x%02X, gamepadMode=%u, holdMs=%u, npcCalm=%u)",
         static_cast<unsigned>(cfg.keyboardVk),
         static_cast<unsigned>(cfg.gamepadMode),
         static_cast<unsigned>(cfg.holdDurationMs),
