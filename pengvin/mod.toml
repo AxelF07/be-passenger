@@ -1,5 +1,5 @@
 name = "Be Passenger"
-version = "1.0.14"
+version = "1.0.15"
 author = "AxelF"
 description = "Board a nearby vehicle as a passenger. Free seats first. In a full two-seater, use the passenger door for animated entry. Press G on keyboard or D-Pad Left on controller (rebindable in Pause -> Settings -> PengVIn -> Mods)."
 abi = "1.0"

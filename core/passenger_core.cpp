@@ -20,9 +20,10 @@ constexpr float kThreatExplosionRadius = 45.0f;
 constexpr float kThreatBodyDamageDelta = 0.15f;
 constexpr int kEnterTimeoutMs = -1;  // -1 disables RAGE's automatic timeout teleport into fleeing cars!
 constexpr int kEnterVehicleFlagsDontJack = 1 | 64; // ECF_RESUME_IF_INTERRUPTED | ECF_DONT_JACK_ANYONE
-// Script task flags, as used for occupied seats by Friendzone and 4players-coop.
-// These are not the engine's internal CVehicleEnterExitFlags bit positions.
-constexpr int kEnterOccupiedPassenger = 1 | 8;
+// The previous occupied-seat request (1 | 8) produced instant placement.
+// Use the JackIfOccupied bit without Warp. Keep normal free-seat entry separate.
+constexpr int kEnterOccupiedPassenger = 1 | (1 << 2);
+constexpr double kPassengerReactionSeconds = 6.0;
 constexpr int kMaxSanePassengers = 15;  // 16 total including the driver
 constexpr double kOccupantRefreshSeconds = 0.20;
 // RAGE vehicle search masks covering BOTH occupied NPC traffic (bit 1 = 0x02 NOT set)
@@ -78,6 +79,7 @@ void PassengerMod::ResetRuntimeState() {
     m_sessionMaxPassengers = 0;
     m_originalDriver = {};
     m_boardingPassenger = {};
+    m_sawPassengerTarget = false;
     m_pendingExit.reset();
     m_notifyPending = false;
     m_sessionBike = false;
@@ -96,6 +98,8 @@ void PassengerMod::ResetRuntimeState() {
     m_protectedDriver = {};
     m_dragOriginal.reset();
     m_jackerOriginal.reset();
+    m_passengerReactionOriginal.reset();
+    m_passengerJackOriginal.reset();
     m_sessionGraceSeconds = 0.0;
     m_seatedElapsedSeconds = 0.0;
     m_exitConfirmSeconds = 0.0;
@@ -480,7 +484,21 @@ void PassengerMod::RestoreNpcWorldReactions(const char* reason) {
     m_backend.Log(LogLevel::Info, msg);
 }
 
+void PassengerMod::ReleasePassengerFlags() {
+    // The target identity must survive a live switch to Off during boarding.
+    if ((m_passengerReactionOriginal || m_passengerJackOriginal) &&
+        m_boardingPassenger.valid() && DoesEntityExist(m_boardingPassenger)) {
+        RestoreFlag(m_boardingPassenger, natives::kPedConfigFlagPreventJackReaction,
+                    m_passengerReactionOriginal);
+        RestoreFlag(m_boardingPassenger, natives::kPedConfigFlagNotAllowedToJackPlayers,
+                    m_passengerJackOriginal);
+    }
+    m_passengerReactionOriginal.reset();
+    m_passengerJackOriginal.reset();
+}
+
 void PassengerMod::ReleaseCalmedNpcs() {
+    ReleasePassengerFlags();
     ReleaseDriver();
     for (const CalmedNpc& entry : m_calmedNpcs) {
         RestoreSingleNpc(entry);
@@ -577,6 +595,7 @@ void PassengerMod::CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoardi
     m_sessionMaxPassengers = 0;
     m_originalDriver = {};
     m_boardingPassenger = {};
+    m_sawPassengerTarget = false;
     m_pendingExit.reset();
     m_notifyPending = false;
     m_sessionBike = false;
@@ -652,6 +671,13 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
     // Once the player is seated inside, boarding succeeded; clear entry-interrupt flag 44
     // while keeping auto-shuffle flag 51 active until exit.
     if (inside) {
+        if (m_boardingPassenger.valid()) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                "Occupied entry: flags=%d requestToVehicle=%.2fs passengerTargetSeen=%d",
+                kEnterOccupiedPassenger, m_boardingElapsedSeconds + dtSeconds, m_sawPassengerTarget);
+            m_backend.Log(LogLevel::Info, msg);
+        }
         ClearPlayerFlags(playerPed, /*clearShuffle=*/false, /*clearInterrupt=*/true);
         m_wasSeatedInSession = true;
         m_seatedElapsedSeconds = 0.0;
@@ -722,7 +748,7 @@ bool PassengerMod::IsJackingDriver(Ped playerPed, Vehicle veh) const {
            (target == m_originalDriver || target == GetPedInSeat(veh, -1));
 }
 
-const char* PassengerMod::UnsafeEntryReason(Ped player, Vehicle veh) const {
+const char* PassengerMod::UnsafeEntryReason(Ped player, Vehicle veh) {
     uint64_t args[2]{}, result[2]{};
     PackEntity(player, args);
     if (m_boardingPassenger.valid()) {
@@ -737,6 +763,10 @@ const char* PassengerMod::UnsafeEntryReason(Ped player, Vehicle veh) const {
         if (!m_backend.InvokeNative(natives::GET_JACK_TARGET, args, 2, result, 2))
             return "passenger target unreadable";
         const Ped target = UnpackEntity(result);
+        if (m_boardingActive && target == m_boardingPassenger && !m_sawPassengerTarget) {
+            m_sawPassengerTarget = true;
+            m_backend.Log(LogLevel::Info, "Occupied entry: original front passenger targeted");
+        }
         if (target.valid() && target != m_boardingPassenger)
             return target == driver ? "entry targeted the driver" : "unexpected passenger target";
     } else if (IsJackingDriver(player, veh)) {
@@ -765,7 +795,6 @@ void PassengerMod::GuardPassengerSeat(Ped player) {
                            GetPedInSeat(m_sessionVehicle, seat) == player;
     if (confirmed) {
         m_sessionSeat = seat;
-        m_boardingPassenger = {};
         ProtectDriver(driver);
     }
 
@@ -852,6 +881,10 @@ void PassengerMod::MaintainPassengerSeatState(double dtSeconds, Ped playerPed) {
         m_sessionGraceSeconds = 0.0;
         m_exitConfirmSeconds = 0.0;
         m_seatedElapsedSeconds += dtSeconds;
+        if (m_boardingPassenger.valid() && m_seatedElapsedSeconds >= kPassengerReactionSeconds) {
+            ReleasePassengerFlags();
+            m_boardingPassenger = {};
+        }
 
         // Calibrate baseline damage/body health shortly after settling into the seat so entry door
         // bumps do not immediately trigger a false crash wake.
@@ -969,7 +1002,8 @@ EntryResult PassengerMod::Tick(double dtSeconds, bool playerReady, const InputSt
         m_bodyHealthCalibrated = false;
     }
     if (m_config.npcCalmMode == NpcCalmMode::Off) {
-        if (!m_calmedNpcs.empty() || m_protectedDriver.valid()) ReleaseCalmedNpcs();
+        if (!m_calmedNpcs.empty() || m_protectedDriver.valid() ||
+            m_passengerReactionOriginal || m_passengerJackOriginal) ReleaseCalmedNpcs();
         m_occupantRefresh = 0.0;
     }
     if (!m_config.preventAutoShuffle) {
@@ -1208,8 +1242,16 @@ VehicleLayout PassengerMod::InspectVehicle(Vehicle veh) const {
                 m_backend.InvokeNative(natives::GET_ENTITY_BONE_INDEX_BY_NAME, args, 3, &result, 1) &&
                 static_cast<int32_t>(result) >= 0;
         };
+        // Speedo and Rumpo report 3 passenger slots, 8 model seats and rear
+        // markers even in the cargo layout. An actual rear occupant is stronger
+        // evidence than a marker. Keep explicit warp mode and other layouts intact.
+        const bool cargoMarkers = (layout.model == 0xFBE64412FD712CE6ull ||
+                                   layout.model == 0xF1F7FF01F23FE089ull) &&
+                                  layout.raw == 3 && layout.seats == 8 &&
+                                  m_config.enterSpeedMode != EnterSpeedMode::InstantWarp;
         const bool rear = (!van && !twoDoors) ||
-                          hasBone(BoneKey("seat_dside_r")) || hasBone(BoneKey("seat_pside_r")) ||
+                          (!cargoMarkers && (hasBone(BoneKey("seat_dside_r")) ||
+                                             hasBone(BoneKey("seat_pside_r")))) ||
                           (!van && (hasBone(BoneKey("seat_base_lr")) || hasBone(BoneKey("seat_base_rr")))) ||
                           GetPedInSeat(veh, 1).valid() || (layout.limit > 2 && GetPedInSeat(veh, 2).valid());
         if (!rear) layout.limit = 1;
@@ -1745,6 +1787,12 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
                 CleanupSession(playerPed, false, reason);
                 return EntryResult::CancelledBoarding;
             }
+        }
+        // The displaced passenger must be able to leave. Never assign a task,
+        // block world events or set StayInCarOnJack on this NPC.
+        if (passenger.valid() && m_config.npcCalmMode != NpcCalmMode::Off && !m_threatReleased) {
+            ApplyFlag(passenger, natives::kPedConfigFlagPreventJackReaction, m_passengerReactionOriginal);
+            ApplyFlag(passenger, natives::kPedConfigFlagNotAllowedToJackPlayers, m_passengerJackOriginal);
         }
         const int enterFlags = passenger.valid() ? kEnterOccupiedPassenger : kEnterVehicleFlagsDontJack;
         if (!TaskEnterVehicle(

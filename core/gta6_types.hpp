@@ -195,6 +195,7 @@ constexpr int kPedConfigFlagJackerDoesntGetIn = 46;
 constexpr int kPedConfigFlagPreventJackReaction = 32;
 constexpr int kPedConfigFlagAllowInterruptEntry = 44;
 constexpr int kPedConfigFlagPreventAutoShuffle = 51;
+constexpr int kPedConfigFlagNotAllowedToJackPlayers = 103; // PCF_NotAllowedToJackAnyPlayers
 constexpr int kPedConfigFlagPreventDraggedThreat = 140;
 constexpr int kPedConfigFlagStayInCarOnJack = 215;
 

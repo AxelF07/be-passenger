@@ -15,12 +15,12 @@ Be Passenger is maintained by [AxelF](https://git.gtahub.st/AxelF/be-passenger).
 - **Animated boarding** — *Auto* walks to close stationary vehicles and runs to farther or moving vehicles. *Walk* and *Run* set a fixed pace. Only *Instant Warp* asks the title to place you directly into a seat. Seats marked as warp-only are skipped in animated modes.
 - **Driver protection** — Boarding stops if the player starts targeting the driver. *Stay in passenger seat* guards against automatic seat changes and blocks the shuffle control while seated in front or on the pillion. The mod also protects a calm NPC driver against being pulled out. Exit, aim and fire controls remain available. If the title still puts you in control, the passenger session ends without moving either character.
 - **Motorcycles** — For animated entry with a rider present, stand within 2.5 m of a stopped bike with a free pillion seat. Bikes with a single seat are excluded.
-- **Full cars** — Free seats take priority. For a stopped two-seater, stand beside the passenger door and use *Auto*, *Walk* or *Run*. Your character tries to pull the front passenger out and take the seat in one action. Entry stops if the driver or another occupant becomes the target. In larger full cars the mod asks the front passenger to exit, then waits up to six seconds for a vacancy. Both actions exclude mission passengers and players.
+- **Full cars** — Free seats take priority. For a stopped two-seater, stand beside the passenger door and use *Auto*, *Walk* or *Run*. Your character tries to pull the front passenger out and take the seat in one action. Entry stops if the driver or another occupant becomes the target. With NPC calming enabled, the mod briefly discourages the displaced passenger from pulling you back out. It restores the original flags six seconds after boarding or earlier on cleanup or threat release. In larger full cars the mod asks the front passenger to exit, then waits up to six seconds for a vacancy. Both actions exclude mission passengers and players.
 - **Locked doors** — On PengVIn, stand beside the front passenger door of a locked parked car to request the title’s **Lockpick / Key Cloner / Smash Window** prompt.
 - **NPC reactions** — *Friendly* keeps occupants calm until a threat such as gunfire, aiming, an explosion, damage or a wanted level increase. *Ignore Everything* maintains calm until exit. *Off* leaves NPC behavior alone, including driver protection.
 - **Cancellation** — Use the left stick, WASD, ZQSD, B or Space to cancel an approach. Boarding stops if the vehicle drives away. Menus and phone use suppress new requests.
 
-Unusual layouts may have fewer available seats. Use the title’s own boarding controls for public transit. Build-specific flags and the shuffle control guard require the host to report the exact title build timestamp.
+Some cargo vans report rear seats that cannot be reached. For the affected Speedo and Rumpo layouts, animated entry uses the front passenger door unless someone is already riding in the back. Unusual layouts may have fewer available seats. Use the title’s own boarding controls for public transit. Build-specific flags and the shuffle control guard require the host to report the exact title build timestamp.
 
 ---
 
@@ -50,7 +50,7 @@ Unusual layouts may have fewer available seats. Use the title’s own boarding c
 
 #### Option B — Manual Install
 
-1. Download `be-passenger-1.0.14-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.14).
+1. Download `be-passenger-1.0.15-pengvin-linux-x86_64.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.15).
 2. Extract the `be-passenger/` folder into your PengVIn mods directory (typically `~/.local/share/PengVIn/mods/` or `[title] mods` in `~/.config/PengVIn/config.toml`).
    The folder contains:
    - `mod.toml`
@@ -63,7 +63,7 @@ Unusual layouts may have fewer available seats. Use the title’s own boarding c
 
 ### 2. ViceHook / VISE (Windows)
 
-1. Download `be-passenger-1.0.14-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.14).
+1. Download `be-passenger-1.0.15-vicehook-windows.zip` from the [latest release](https://git.gtahub.st/AxelF/be-passenger/releases/tag/v1.0.15).
 2. Copy `BePassenger.asi` and `BePassenger.ini` into:
    - **ViceHook**: your `mods/` folder next to `ViceHook.dll`.
    - **VISE**: your `plugins/` folder (with VISE's `ViceHook.dll` compatibility bridge).
@@ -75,7 +75,7 @@ Unusual layouts may have fewer available seats. Use the title’s own boarding c
 
 In PengVIn, check `mods/.pengvin/logs/be-passenger.log` for `Vehicle type=` after a boarding attempt. The entry includes the model ID, vehicle class, reported passenger and seat counts, effective limit, door mask, selected seat and decision. A negative door mask means the layout was unavailable or no door check was needed. Seat -2 means no seat was selected. A request can still be declined by the title.
 
-On an occupied two-seater, look for `player removing front passenger`. This records the request. A later `Passenger seat confirmed` line verifies that you got in.
+On an occupied two-seater, look for `player removing front passenger`. This records the request. The `Occupied entry` log shows the time from the request until the title reports the player inside. `passengerTargetSeen=1` means the game identified the original passenger as the target during boarding. A zero means the mod did not observe a target. A later `Passenger seat confirmed` line verifies that you got in.
 
 For a suspected takeover, check the following `Passenger` lines. They show elapsed time, the confirmed seat, whether the original driver is still present, shuffle input, whether the control was blocked, and jacking activity. Seat 0 is shared by the front passenger and pillion. A `driver seat confirmed` line requires both a matching seat index and a matching occupant. The log also reports a cleared player flag 51 before reapplying it.
 

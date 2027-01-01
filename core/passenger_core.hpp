@@ -152,6 +152,7 @@ private:
     void GuardPassengerSeat(Ped playerPed);
     void ProtectDriver(Ped driver);
     void ReleaseDriver();
+    void ReleasePassengerFlags();
     void ApplyFlag(Ped ped, int id, std::optional<bool>& original);
     void RestoreFlag(Ped ped, int id, const std::optional<bool>& original);
     bool IsJackingDriver(Ped playerPed, Vehicle veh) const;
@@ -181,7 +182,7 @@ private:
     EntryResult UpdatePassengerExit(double dt, Ped player, const InputState& input);
     EntryResult StartBoarding(Ped playerPed, const VehicleCandidate& target, bool wasGettingIn);
     bool ReadSeat(Vehicle veh, int seat, Ped& occupant) const;
-    const char* UnsafeEntryReason(Ped player, Vehicle veh) const;
+    const char* UnsafeEntryReason(Ped player, Vehicle veh);
     bool IsReplaceablePassenger(Ped passenger) const;
     void NotifyBoarding();
     bool IsSeatAvailable(Vehicle veh, int seatIndex, bool allowWarpOnly = false) const;
@@ -266,7 +267,10 @@ private:
     };
     std::optional<ExitRequest> m_pendingExit;
     Ped m_originalDriver{};
-    Ped m_boardingPassenger{};  // Occupied seat 0, only during a two-seat takeover.
+    Ped m_boardingPassenger{};  // Original occupant of seat 0 on a two-seater.
+    std::optional<bool> m_passengerReactionOriginal;
+    std::optional<bool> m_passengerJackOriginal;
+    bool m_sawPassengerTarget = false;
     bool m_notifyPending = false;
     bool m_sessionBike = false;
     bool m_boardingActive = false;

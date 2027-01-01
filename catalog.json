@@ -6,12 +6,12 @@
       "id": "be-passenger",
       "added": "2026-12-31T10:25:00Z",
       "name": "Be Passenger",
-      "version": "1.0.14",
+      "version": "1.0.15",
       "author": "AxelF",
-      "updated": "2027-01-01T11:48:29Z",
+      "updated": "2027-01-01T12:07:17Z",
       "category": "Gameplay",
       "summary": "Board a nearby vehicle as a passenger with driver protection and configurable seat preferences.",
-      "description": "Board a nearby vehicle as a passenger in single-player story mode (title build 1.0.2.1). Approach from the driver side to prefer a rear seat. Cars and motorcycles use animated entry unless Instant Warp is selected. Seat retention guards against shuffling and protects calm NPC drivers. At a stopped two-seater, approach the passenger door to pull a non-mission NPC out and take the seat. In larger full cars the mod waits for the front passenger to exit. Includes a locked-door prompt, configurable NPC reactions, rebindable hotkeys and vehicle diagnostics.",
+      "description": "Board a nearby vehicle as a passenger in single-player story mode (title build 1.0.2.1). Approach from the driver side to prefer a rear seat. Cars and motorcycles use animated entry unless Instant Warp is selected. Seat retention guards against shuffling and protects calm NPC drivers. Approach the passenger door of a stopped two-seater or cargo van to attempt animated entry in place of a non-mission passenger. In larger full cars the mod waits for the front passenger to exit. Includes a locked-door prompt, configurable NPC reactions, rebindable hotkeys and vehicle diagnostics.",
       "library": "libbe_passenger.so",
       "abi": "1.0",
       "requires": [],
@@ -21,9 +21,9 @@
       "license": "MIT",
       "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" fill=\"none\">\n  <defs>\n    <linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"128\" y2=\"128\" gradientUnits=\"userSpaceOnUse\">\n      <stop offset=\"0%\" stop-color=\"#171B26\"/>\n      <stop offset=\"100%\" stop-color=\"#0E111A\"/>\n    </linearGradient>\n    <linearGradient id=\"accent\" x1=\"20\" y1=\"24\" x2=\"108\" y2=\"104\" gradientUnits=\"userSpaceOnUse\">\n      <stop offset=\"0%\" stop-color=\"#FF5E9C\"/>\n      <stop offset=\"100%\" stop-color=\"#3CC8FF\"/>\n    </linearGradient>\n  </defs>\n  <rect width=\"128\" height=\"128\" rx=\"24\" fill=\"url(#bg)\"/>\n  <rect x=\"4\" y=\"4\" width=\"120\" height=\"120\" rx=\"20\" stroke=\"url(#accent)\" stroke-opacity=\"0.45\" stroke-width=\"2.5\"/>\n  <!-- Car silhouette -->\n  <path d=\"M24 78 L31 54 C33 48 38 44 45 44 L83 44 C90 44 95 48 97 54 L104 78 L104 92 C104 95 101 98 98 98 L92 98 C89 98 86 95 86 92 L86 88 L42 88 L42 92 C42 95 39 98 36 98 L30 98 C27 98 24 95 24 92 Z\"\n        fill=\"#1F2636\" stroke=\"url(#accent)\" stroke-width=\"3.5\" stroke-linejoin=\"round\"/>\n  <!-- Windshield -->\n  <path d=\"M38 64 L42 52 C43 50 45 49 47 49 L81 49 C83 49 85 50 86 52 L90 64 Z\"\n        fill=\"#121722\" stroke=\"#3CC8FF\" stroke-opacity=\"0.6\" stroke-width=\"2\"/>\n  <!-- Passenger icon highlighted on right side -->\n  <circle cx=\"75\" cy=\"57\" r=\"4.5\" fill=\"#FF5E9C\"/>\n  <path d=\"M67 66 C67 62 71 61 75 61 C79 61 83 62 83 66\" stroke=\"#FF5E9C\" stroke-width=\"3\" stroke-linecap=\"round\"/>\n  <!-- Headlights -->\n  <rect x=\"30\" y=\"72\" width=\"14\" height=\"6\" rx=\"3\" fill=\"#3CC8FF\"/>\n  <rect x=\"84\" y=\"72\" width=\"14\" height=\"6\" rx=\"3\" fill=\"#FF5E9C\"/>\n  <!-- Plus badge -->\n  <circle cx=\"96\" cy=\"30\" r=\"14\" fill=\"#171B26\" stroke=\"#3CC8FF\" stroke-width=\"2.5\"/>\n  <path d=\"M96 23 V37 M89 30 H103\" stroke=\"#FFFFFF\" stroke-width=\"3\" stroke-linecap=\"round\"/>\n</svg>",
       "prebuilt": {
-        "url": "https://git.gtahub.st/AxelF/be-passenger/releases/download/v1.0.14/be-passenger-1.0.14-pengvin-linux-x86_64.zip",
-        "sha256": "5a999f4285604cfcc9e0daa9bd7adfb3ed63dcda53ece2a3ac3bb8c8aeae542c",
-        "size": 48445
+        "url": "https://git.gtahub.st/AxelF/be-passenger/releases/download/v1.0.15/be-passenger-1.0.15-pengvin-linux-x86_64.zip",
+        "sha256": "c9e8137756e8b20bd75f9fa596b4ba42ef78915451def72ad4ce8568a5fbe2ae",
+        "size": 49273
       }
     }
   ]
