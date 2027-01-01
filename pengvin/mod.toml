@@ -1,7 +1,7 @@
 name = "Be Passenger"
-version = "1.0.13"
+version = "1.0.14"
 author = "AxelF"
-description = "Board a nearby vehicle as a passenger. Free seats first, with front passenger exit in full cars. Press G on keyboard or D-Pad Left on controller (rebindable in Pause -> Settings -> PengVIn -> Mods)."
+description = "Board a nearby vehicle as a passenger. Free seats first. In a full two-seater, use the passenger door for animated entry. Press G on keyboard or D-Pad Left on controller (rebindable in Pause -> Settings -> PengVIn -> Mods)."
 abi = "1.0"
 library = "libbe_passenger.so"
 enabled = false

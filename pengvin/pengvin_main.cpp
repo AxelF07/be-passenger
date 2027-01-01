@@ -846,7 +846,7 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(
 
         g_state->backend.Log(
             LogLevel::Info,
-            "Be Passenger v1.0.13 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
+            "Be Passenger v1.0.14 loaded (PengVIn native ABI v1; keyboard=G, controller=DPadLeft)");
         return true;
     } catch (...) {
         return false;

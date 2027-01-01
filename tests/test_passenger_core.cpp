@@ -61,6 +61,8 @@ public:
     Ped jackTarget{};
     int tryingSeat = 0;
     bool missionPassenger = false;
+    bool passengerIsPlayer = false;
+    bool targetDriverOnTask = false;
     bool failLeave = false;
     bool unreadableSeat = false;
     bool rearOccupied = false;
@@ -475,7 +477,8 @@ public:
                 return true;
             case natives::IS_PED_A_PLAYER:
                 assert(argCount == 2);
-                setBool(UnpackEntity(args) == driverNpc && driverIsPlayer);
+                setBool((UnpackEntity(args) == driverNpc && driverIsPlayer) ||
+                        (UnpackEntity(args) == frontPassengerNpc && passengerIsPlayer));
                 return true;
             case natives::IS_ENTITY_A_MISSION_ENTITY:
                 assert(argCount == 2 && UnpackEntity(args) == frontPassengerNpc);
@@ -688,6 +691,7 @@ public:
                 assert(argCount == 8);
                 if (failTaskEnterVehicle) return false;
                 taskEnterCount++;
+                if (targetDriverOnTask) jackTarget = driverNpc;
                 lastEnteredVehicle = UnpackEntity(&args[2]);
                 lastEnterTimeout = static_cast<int>(static_cast<int64_t>(args[4]));
                 lastEnteredSeat = static_cast<int>(static_cast<int64_t>(args[5]));
@@ -1814,6 +1818,100 @@ struct FullRide : Ride {
     }
 };
 
+struct OccupiedCoupe : Ride {
+    OccupiedCoupe() {
+        // Layout reported by the Blista in the 1.0.13 field log.
+        auto& car = game.vehicles[0];
+        car.modelHash = 0x2C2AED8CDC208C27ull;
+        car.maxPassengers = 6;
+        car.modelSeats = 7;
+        car.doors = 5;
+        car.occupiedSeats = {-1, 0};
+        game.hasFrontPassengerNpc = true;
+    }
+};
+
+void TestOccupiedCoupePlayerEntry() {
+    for (bool reportedTwo : {false, true}) {
+        OccupiedCoupe r;
+        auto& g = r.game;
+        if (reportedTwo) {
+            g.vehicles[0].modelSeats = 2;
+            g.vehicles[0].maxPassengers = 1;
+        }
+        g.missingNatives.insert(natives::TASK_LEAVE_VEHICLE);
+        assert(r.press() == EntryResult::EnteredSeat);
+        assert(g.taskEnterCount == 1 && g.lastEnteredSeat == 0 && g.lastEnterFlags == 9);
+        assert(!g.warpCount && g.exitRequests.empty() && g.toasts.empty());
+        assert(g.logged("player removing front passenger") && g.flag(g.driverNpc, 3));
+        assert(g.calmKeepTaskTrue == 1 && !g.flag(g.frontPassengerNpc, 215));
+        g.playerGettingIntoVehicle = true;
+        g.enteringVehicle = g.vehicles[0].handle;
+        g.jackTarget = g.frontPassengerNpc;
+        r.advance(30);
+        assert(!g.flag(g.frontPassengerNpc, 215) && !g.clearTasksCount);
+        g.vehicles[0].occupiedSeats.erase(0);
+        g.hasFrontPassengerNpc = false;
+        g.jackTarget = {};
+        r.advance(5);
+        g.playerGettingIntoVehicle = false;
+        r.sit();
+        r.advance(90);
+        assert(g.logged("seat=0 bike=0 originalDriver=1"));
+        assert(g.taskEnterCount == 1 && g.exitRequests.empty() && !g.clearTasksCount && !g.warpCount);
+        assert(g.toasts.size() == 1 && g.toasts[0].find("Entering") == 0);
+        g.playerInVehicle = false;
+        r.advance(40);
+        assert(!g.flag(g.driverNpc, 3) && !g.flag(g.playerPed, 51));
+        assert(g.calmKeepTaskFalse == 1 && !g.setRelBetweenGroupsCalls);
+    }
+    std::printf("[PASS] TestOccupiedCoupePlayerEntry\n");
+}
+
+void TestOccupiedCoupeFailClosed() {
+    for (int i = 0; i < 10; ++i) {
+        OccupiedCoupe r;
+        auto& g = r.game;
+        if (i == 0) g.vehicles[0].localPlayerOffset.x = -1;
+        if (i == 1) g.vehicles[0].speed = 2;
+        if (i == 2) g.missionPassenger = true;
+        if (i == 3) g.passengerIsPlayer = true;
+        if (i == 4) r.mod.SetBuild1021Verified(false);
+        if (i == 5) g.missingNatives.insert(natives::GET_JACK_TARGET);
+        if (i == 6) g.vehicles[0].warpOnlySeats.insert(0);
+        if (i == 7) r.mod.SetConfig(PassengerConfig{.enterSpeedMode=EnterSpeedMode::InstantWarp});
+        if (i == 8) g.missingNatives.insert(natives::CLEAR_PED_TASKS);
+        if (i == 9) g.hasFrontPassengerNpc = false;
+        assert(r.press() == EntryResult::NoFreePassengerSeat);
+        assert(!g.taskEnterCount && !g.warpCount && g.exitRequests.empty());
+        assert(!g.clearTasksCount && !g.calmKeepTaskTrue && g.configFlagCalls.empty());
+    }
+    for (int i = 0; i < 7; ++i) {
+        OccupiedCoupe r;
+        auto& g = r.game;
+        if (i == 0) g.targetDriverOnTask = true;
+        if (i == 1) g.failTaskEnterVehicle = true;
+        auto result = r.press();
+        if (i >= 2) {
+            assert(result == EntryResult::EnteredSeat);
+            if (i == 2) g.frontPassengerNpc = {0xBB, 0xAA};
+            if (i == 3) g.missionPassenger = true;
+            if (i == 4) g.jackTarget = g.driverNpc;
+            if (i == 5) g.driverLeft = true;
+            if (i == 6) g.jackTarget = {0xCA, 0xFE};
+            result = r.mod.Tick(.016, true, {});
+        }
+        assert(result == (i == 1 ? EntryResult::PlayerUnavailable : EntryResult::CancelledBoarding));
+        assert(g.clearTasksCount == (i == 1 ? 0 : 1));
+        if (g.clearTasksCount) assert(g.clearTasksPeds.front() == g.playerPed);
+        assert(g.toasts.empty() && !g.warpCount && g.exitRequests.empty());
+        assert(!g.flag(g.driverNpc, 3) && !g.flag(g.driverNpc, 46));
+        assert(!g.flag(g.playerPed, 51) && !g.flag(g.playerPed, 44));
+        assert(g.driverRelGroup == 0x55667788u);
+    }
+    std::printf("[PASS] TestOccupiedCoupeFailClosed\n");
+}
+
 void TestFullVehicleWaitsForVacancy() {
     FullRide r;
     assert(r.press() == EntryResult::WaitingForPassenger);
@@ -2493,6 +2591,8 @@ int main(int argc, char** argv) {
     TestDriverSideAndEarlyInterruption();
     TestUnconfirmedPlacementCleanup();
     TestMotorcyclePillion();
+    TestOccupiedCoupePlayerEntry();
+    TestOccupiedCoupeFailClosed();
     TestFullVehicleWaitsForVacancy();
     TestFullVehicleCancellationAndFailures();
     TestUncertainCapacityAndFullTarget();

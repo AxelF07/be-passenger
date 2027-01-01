@@ -181,7 +181,8 @@ private:
     EntryResult UpdatePassengerExit(double dt, Ped player, const InputState& input);
     EntryResult StartBoarding(Ped playerPed, const VehicleCandidate& target, bool wasGettingIn);
     bool ReadSeat(Vehicle veh, int seat, Ped& occupant) const;
-    bool IsTargetingDriver(Ped player, Vehicle veh) const;
+    const char* UnsafeEntryReason(Ped player, Vehicle veh) const;
+    bool IsReplaceablePassenger(Ped passenger) const;
     void NotifyBoarding();
     bool IsSeatAvailable(Vehicle veh, int seatIndex, bool allowWarpOnly = false) const;
     bool IsPlayerEligible(Ped ped, bool allowGettingIntoVehicle, EntryResult& outReason) const;
@@ -265,6 +266,7 @@ private:
     };
     std::optional<ExitRequest> m_pendingExit;
     Ped m_originalDriver{};
+    Ped m_boardingPassenger{};  // Occupied seat 0, only during a two-seat takeover.
     bool m_notifyPending = false;
     bool m_sessionBike = false;
     bool m_boardingActive = false;

@@ -20,6 +20,9 @@ constexpr float kThreatExplosionRadius = 45.0f;
 constexpr float kThreatBodyDamageDelta = 0.15f;
 constexpr int kEnterTimeoutMs = -1;  // -1 disables RAGE's automatic timeout teleport into fleeing cars!
 constexpr int kEnterVehicleFlagsDontJack = 1 | 64; // ECF_RESUME_IF_INTERRUPTED | ECF_DONT_JACK_ANYONE
+// Script task flags, as used for occupied seats by Friendzone and 4players-coop.
+// These are not the engine's internal CVehicleEnterExitFlags bit positions.
+constexpr int kEnterOccupiedPassenger = 1 | 8;
 constexpr int kMaxSanePassengers = 15;  // 16 total including the driver
 constexpr double kOccupantRefreshSeconds = 0.20;
 // RAGE vehicle search masks covering BOTH occupied NPC traffic (bit 1 = 0x02 NOT set)
@@ -74,6 +77,7 @@ void PassengerMod::ResetRuntimeState() {
     m_boardingVehicle = Vehicle{};
     m_sessionMaxPassengers = 0;
     m_originalDriver = {};
+    m_boardingPassenger = {};
     m_pendingExit.reset();
     m_notifyPending = false;
     m_sessionBike = false;
@@ -290,7 +294,9 @@ void PassengerMod::CalmVehicleOccupants(Ped playerPed, Vehicle veh, int maxPasse
     int added = 0;
     for (int seat = -1; seat < maxPassengers; ++seat) {
         const Ped npc = GetPedInSeat(veh, seat);
-        if (!npc.valid() || npc == playerPed || !DoesEntityExist(npc) || IsEntityDead(npc)) continue;
+        // Do not block the exit animation or keep the displaced passenger's old task.
+        if (!npc.valid() || npc == playerPed || npc == m_boardingPassenger ||
+            !DoesEntityExist(npc) || IsEntityDead(npc)) continue;
 
         auto it = std::find_if(m_calmedNpcs.begin(), m_calmedNpcs.end(),
                                [&](const CalmedNpc& entry) { return entry.ped == npc; });
@@ -570,6 +576,7 @@ void PassengerMod::CleanupSession(Ped currentPlayerPed, bool cancelTasksIfBoardi
     m_boardingVehicle = Vehicle{};
     m_sessionMaxPassengers = 0;
     m_originalDriver = {};
+    m_boardingPassenger = {};
     m_pendingExit.reset();
     m_notifyPending = false;
     m_sessionBike = false;
@@ -633,10 +640,11 @@ bool PassengerMod::UpdateActiveBoarding(double dtSeconds, Ped playerPed, const I
     }
     // Guard on the first frame, even when automatic seat retention is off.
     const bool inside = IsPedInAnyVehicle(playerPed);
-    if (!inside && DoesEntityExist(m_boardingVehicle) &&
-        IsTargetingDriver(playerPed, m_boardingVehicle)) {
-        CancelActiveBoarding(playerPed, "entry targeted the driver");
-        return true;
+    if (!inside && DoesEntityExist(m_boardingVehicle)) {
+        if (const char* reason = UnsafeEntryReason(playerPed, m_boardingVehicle)) {
+            CancelActiveBoarding(playerPed, reason);
+            return true;
+        }
     }
     if (m_notifyPending && entering == m_boardingVehicle && IsPedGettingIntoVehicle(playerPed))
         NotifyBoarding();
@@ -714,14 +722,34 @@ bool PassengerMod::IsJackingDriver(Ped playerPed, Vehicle veh) const {
            (target == m_originalDriver || target == GetPedInSeat(veh, -1));
 }
 
-bool PassengerMod::IsTargetingDriver(Ped player, Vehicle veh) const {
-    if (IsJackingDriver(player, veh)) return true;
-    if (!IsPedGettingIntoVehicle(player) || GetVehiclePedIsEntering(player) != veh ||
-        !m_backend.NativeExists(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER)) return false;
-    uint64_t args[2]{}, result{};
+const char* PassengerMod::UnsafeEntryReason(Ped player, Vehicle veh) const {
+    uint64_t args[2]{}, result[2]{};
     PackEntity(player, args);
-    return m_backend.InvokeNative(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER, args, 2, &result, 1)
-        && static_cast<int32_t>(result) == -1;
+    if (m_boardingPassenger.valid()) {
+        Ped driver{}, passenger{};
+        if (!ReadSeat(veh, -1, driver) || driver != m_originalDriver)
+            return "driver changed during passenger removal";
+        // An empty seat is normal once the passenger has been pulled out.
+        if (!ReadSeat(veh, 0, passenger) ||
+            (passenger.valid() && passenger != player &&
+             (passenger != m_boardingPassenger || !IsReplaceablePassenger(passenger))))
+            return "occupied passenger seat changed";
+        if (!m_backend.InvokeNative(natives::GET_JACK_TARGET, args, 2, result, 2))
+            return "passenger target unreadable";
+        const Ped target = UnpackEntity(result);
+        if (target.valid() && target != m_boardingPassenger)
+            return target == driver ? "entry targeted the driver" : "unexpected passenger target";
+    } else if (IsJackingDriver(player, veh)) {
+        return "entry targeted the driver";
+    }
+    if (IsPedGettingIntoVehicle(player) && GetVehiclePedIsEntering(player) == veh &&
+        m_backend.NativeExists(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER) &&
+        m_backend.InvokeNative(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER, args, 2, result, 1)) {
+        const int seat = static_cast<int32_t>(result[0]);
+        if (seat == -1) return "entry targeted the driver";
+        if (m_boardingPassenger.valid() && seat > 0) return "entry targeted a different seat";
+    }
+    return nullptr;
 }
 
 void PassengerMod::GuardPassengerSeat(Ped player) {
@@ -735,11 +763,11 @@ void PassengerMod::GuardPassengerSeat(Ped player) {
     const bool takeover = sitting && seat == -1 && driver == player;
     const bool confirmed = sitting && seat >= 0 && seat < m_sessionMaxPassengers &&
                            GetPedInSeat(m_sessionVehicle, seat) == player;
-    if (confirmed) m_sessionSeat = seat;
-
-    // Require two consistent seat reports before ending the session. Never
-    // clear a seated player's tasks or try to repair an ejection by warping.
-    if (confirmed) ProtectDriver(driver);
+    if (confirmed) {
+        m_sessionSeat = seat;
+        m_boardingPassenger = {};
+        ProtectDriver(driver);
+    }
 
     bool input = false;
     bool blocked = false;
@@ -775,6 +803,7 @@ void PassengerMod::GuardPassengerSeat(Ped player) {
         m_loggedJack |= jacking;
         m_loggedTarget |= targeted;
     }
+    // Never clear a seated player's tasks or undo an ejection by warping.
     if (takeover) CleanupSession(player, false, "confirmed driver seat");
 }
 
@@ -1455,8 +1484,17 @@ bool PassengerMod::CanRequestExit(const VehicleCandidate& target, Ped player, Pe
     const Vehicle veh = target.handle;
     if ((layout.kind != VehicleKind::Car && layout.kind != VehicleKind::Van) || layout.seats < 2 || layout.raw < 1 ||
         !m_caps.getEntitySpeed || target.speed > 0.5f || target.distance > 3.25f ||
-        !m_caps.taskEnterVehicle || !m_backend.NativeExists(natives::TASK_LEAVE_VEHICLE) ||
-        !m_caps.isSeatWarpOnly || IsSeatWarpOnly(veh, 0)) return false;
+        !m_caps.taskEnterVehicle || !m_caps.isSeatWarpOnly || IsSeatWarpOnly(veh, 0)) return false;
+    if (layout.limit == 1) {
+        // A two-door model can advertise several cargo slots. Use the effective
+        // layout, and never approach an occupied seat through the driver's door.
+        if (!m_build1021Verified || !target.playerOnPassengerSide ||
+            m_config.enterSpeedMode == EnterSpeedMode::InstantWarp ||
+            !m_caps.getJackTarget || !m_caps.clearPedTasks ||
+            !m_backend.NativeExists(natives::GET_SEAT_PED_IS_TRYING_TO_ENTER)) return false;
+    } else if (!m_backend.NativeExists(natives::TASK_LEAVE_VEHICLE)) {
+        return false;
+    }
     const Ped driver = GetPedInSeat(veh, -1);
     passenger = GetPedInSeat(veh, 0);
     if (!driver.valid() || !passenger.valid() || passenger == player || passenger == driver ||
@@ -1468,6 +1506,10 @@ bool PassengerMod::CanRequestExit(const VehicleCandidate& target, Ped player, Pe
         if (!occupant.valid() || occupant == driver || occupant == player ||
             IsSeatFree(veh, i) || GetSeatPedIsUsing(occupant) != i) return false;
     }
+    return IsReplaceablePassenger(passenger);
+}
+
+bool PassengerMod::IsReplaceablePassenger(Ped passenger) const {
     uint64_t args[2]{}, result{};
     PackEntity(passenger, args);
     for (auto hash : {natives::IS_PED_A_PLAYER, natives::IS_ENTITY_A_MISSION_ENTITY}) {
@@ -1580,7 +1622,7 @@ EntryResult PassengerMod::TryEnterNearestPassenger(bool allowOverrideEntering) {
     if (m_passengerSessionActive) {
         CleanupSession(playerPed, false, "new passenger request");
     }
-    if (best->needsExit) {
+    if (best->needsExit && best->layout.limit > 1) {
         Ped passenger{};
         if (wasGettingIn || !CanRequestExit(*best, playerPed, passenger))
             return EntryResult::NoFreePassengerSeat;
@@ -1610,16 +1652,26 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
         LogVehicle(target.handle, target.layout, "animated entry unavailable", target.chosenSeat);
         return EntryResult::PlayerUnavailable;
     }
-    Ped driver{};
+    Ped driver{}, passenger{};
+    // Submit a single player task on two-seaters. Asking the NPC to leave
+    // independently creates a gap in which it can re-board before the player.
+    if (target.needsExit) {
+        if (wasGettingIn || target.layout.limit != 1 || target.chosenSeat != 0 ||
+            !CanRequestExit(target, playerPed, passenger)) return EntryResult::NoFreePassengerSeat;
+    }
     if (!ReadSeat(target.handle, -1, driver) || target.chosenSeat < 0 ||
-        !IsSeatAvailable(target.handle, target.chosenSeat, useWarp) ||
+        (passenger.valid() ? (!driver.valid() || driver == passenger)
+                           : !IsSeatAvailable(target.handle, target.chosenSeat, useWarp)) ||
         (useWarp && !m_caps.setPedIntoVehicle)) {
         LogVehicle(target.handle, target.layout, "seat no longer available", target.chosenSeat);
         return EntryResult::NoFreePassengerSeat;
     }
     m_originalDriver = driver;
+    m_boardingPassenger = passenger;
     m_sessionBike = target.layout.kind == VehicleKind::Motorcycle;
-    LogVehicle(target.handle, target.layout, useWarp ? "direct request" : "animated request", target.chosenSeat);
+    const char* action = passenger.valid() ? "player removing front passenger" :
+                         useWarp ? "direct request" : "animated request";
+    LogVehicle(target.handle, target.layout, action, target.chosenSeat);
     m_sessionPlayerPed = playerPed;
     m_sessionVehicle = target.handle;
     m_sessionSeat = target.chosenSeat;
@@ -1688,7 +1740,13 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
                 enterSpeed = (target.speed >= 1.5f || target.distance >= 3.5f) ? 2.0f : 1.0f;
                 break;
         }
-        const int enterFlags = kEnterVehicleFlagsDontJack;
+        if (passenger.valid()) {
+            if (const char* reason = UnsafeEntryReason(playerPed, target.handle)) {
+                CleanupSession(playerPed, false, reason);
+                return EntryResult::CancelledBoarding;
+            }
+        }
+        const int enterFlags = passenger.valid() ? kEnterOccupiedPassenger : kEnterVehicleFlagsDontJack;
         if (!TaskEnterVehicle(
                 playerPed,
                 target.handle,
@@ -1708,9 +1766,11 @@ EntryResult PassengerMod::StartBoarding(Ped playerPed, const VehicleCandidate& t
     m_passengerSessionActive = true;
     m_sessionGraceSeconds = kSessionEnterGraceSeconds;
 
-    if (m_boardingActive && IsTargetingDriver(playerPed, target.handle)) {
-        CancelActiveBoarding(playerPed, "entry immediately targeted driver");
-        return EntryResult::CancelledBoarding;
+    if (m_boardingActive) {
+        if (const char* reason = UnsafeEntryReason(playerPed, target.handle)) {
+            CancelActiveBoarding(playerPed, reason);
+            return EntryResult::CancelledBoarding;
+        }
     }
     m_notifyPending = true;
     return EntryResult::EnteredSeat;
